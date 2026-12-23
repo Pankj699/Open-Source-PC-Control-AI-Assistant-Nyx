@@ -1,0 +1,14 @@
+﻿# Private config & API keys
+nyx_config.json
+.env
+*.key
+
+# Downloaded offline speech model
+models/
+
+# Python / IDE
+__pycache__/
+*.py[cod]
+*.log
+.vscode/
+.idea/

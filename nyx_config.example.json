@@ -1,0 +1,32 @@
+﻿{
+  "provider": "gemini",
+  "gemini_model": "gemini-2.5-flash",
+  "user_name": "",
+  "language": "English",
+  "pet_size": 130,
+  "wander_around": false,
+  "hide_in_fullscreen": true,
+  "daily_briefing": false,
+  "learn_from_chats": true,
+  "tts_enabled": true,
+  "cute_voice": true,
+  "wake_enabled": true,
+  "wake_words": [
+    "hi nyx",
+    "hello nyx",
+    "hey nyx"
+  ],
+  "focus_minutes": 25,
+  "break_minutes": 5,
+  "nap_on_taskbar": false,
+  "superworks_mcp_url": "https://mcp.superworks.com/mcp",
+  "superworks_api_key": "",
+  "api_keys": {
+    "gemini": "",
+    "groq": "",
+    "openrouter": "",
+    "ollama": "",
+    "openai": "",
+    "claude": ""
+  }
+}

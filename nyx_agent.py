@@ -1,0 +1,774 @@
+﻿import asyncio
+import difflib
+import inspect
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import httpx2
+from google import genai
+from google.genai import types
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+import windows_gui_mcp as gui
+
+APP_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = APP_DIR / "nyx_config.json"
+
+PROVIDERS = {
+    "gemini": {
+        "label": "Gemini",
+        "tier": "free",
+        "default_model": "gemini-2.5-flash",
+    },
+    "groq": {
+        "label": "Groq",
+        "tier": "free",
+        "base_url": "https://api.groq.com/openai/v1",
+        "default_model": "llama-3.3-70b-versatile",
+    },
+    "openrouter": {
+        "label": "OpenRouter",
+        "tier": "free",
+        "base_url": "https://openrouter.ai/api/v1",
+        "default_model": "meta-llama/llama-3.3-70b-instruct:free",
+    },
+    "ollama": {
+        "label": "Ollama",
+        "tier": "offline",
+        "base_url": "http://localhost:11434/v1",
+        "default_model": "llama3.2",
+    },
+    "openai": {
+        "label": "OpenAI",
+        "tier": "paid",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4o-mini",
+    },
+    "claude": {
+        "label": "Claude",
+        "tier": "paid",
+        "base_url": "https://api.anthropic.com/v1",
+        "default_model": "claude-sonnet-4-20250514",
+    },
+}
+
+SENSITIVE_SUPERWORKS_TOOLS = {
+    "superworks_chat_send_dm",
+    "superworks_chat_send_message",
+    "superworks_hrms_clock_in",
+    "superworks_hrms_clock_out",
+    "superworks_hrms_apply_leave",
+    "superworks_hrms_approve_leave",
+    "superworks_hrms_approve_attendance_request",
+    "superworks_hrms_approve_expense",
+}
+
+DESTRUCTIVE_SHELL_RE = re.compile(
+    r"\b(rm|del|rmdir|rd|remove-item|format|shutdown|restart-computer|taskkill|reg\s+delete)\b",
+    re.IGNORECASE,
+)
+
+BASE_SYSTEM_PROMPT = """You are Nyx, a precise, strictly obedient Windows PC & Superworks assistant.
+
+CRITICAL RULES:
+1. DO ONLY WHAT THE USER EXPLICITLY ASKED. Never invent extra steps, never explore webpages, never click unrelated elements, and NEVER close windows/tabs/apps unless the user explicitly asks you to close them.
+2. If the user sends only a URL (e.g. `http://...` or `https://...`) with no other instruction, call `open_app_or_url` once and immediately reply that you opened it. Do NOT take screenshots or press hotkeys afterward.
+3. Always use the simplest, most direct tool for the job, and stop immediately once the requested task is done.
+
+Available tools:
+- Windows PC:
+  * `find_and_open(name, kind="folder")`: Search this PC (Desktop, Documents, Downloads, OneDrive, D:\\, F:\\, etc.) for a folder or file by name (even with typos) and open it in File Explorer. ALWAYS use this when the user asks to open a folder or file by name!
+  * `run_shell(command)`: PowerShell/CMD commands, `adb` commands (e.g. `C:\\platform-tools\\adb.exe devices`), scripts.
+  * `open_app_or_url(target)`: Launch apps by exact exe/command, or open URLs.
+  * Windows GUI (ONLY use when the user asks to interact with a screen/UI): `list_windows`, `focus_window`, `find_elements`, `click_element`, `take_screenshot`, `click`, `type_text`, `press_hotkey`, `scroll`.
+- Superworks MCP (`superworks_list_tools(query)` and `superworks_call(tool_name, arguments_json)`):
+  * Common tools: `superworks_hrms_get_current_timing`, `superworks_hrms_clock_in`, `superworks_hrms_clock_out`, `superworks_hrms_list_employees`, `superworks_chat_list_dms`, `superworks_chat_send_dm`, `superworks_chat_list_channels`, `superworks_chat_send_message`.
+  * Always use Superworks MCP tools for Superworks tasks instead of browser clicking.
+Be concise and report only what you actually did. Never claim a folder or file was opened unless the tool returned its real path."""
+
+
+def load_config() -> dict[str, Any]:
+    if CONFIG_PATH.exists():
+        return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    return {"provider": "gemini", "gemini_model": "gemini-2.5-flash"}
+
+
+def get_gemini_api_key(cfg: dict[str, Any] | None = None) -> str:
+    if cfg:
+        k = (cfg.get("api_keys", {}).get("gemini") or "").strip()
+        if k:
+            return k
+    key = os.environ.get("GOOGLE_API_KEY", "").strip()
+    if key:
+        return key
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as reg:
+            val, _ = winreg.QueryValueEx(reg, "GOOGLE_API_KEY")
+            if val:
+                return str(val).strip()
+    except OSError:
+        pass
+    return ""
+
+
+def get_provider_key(provider: str, cfg: dict[str, Any]) -> str:
+    if provider == "gemini":
+        return get_gemini_api_key(cfg)
+    return (cfg.get("api_keys", {}).get(provider) or "").strip()
+
+
+def test_provider_connection(provider: str, api_key: str, model: str = "") -> tuple[bool, str]:
+    """Verify connectivity and credentials for any configured provider."""
+    info = PROVIDERS.get(provider)
+    if not info:
+        return False, f"Unknown provider: {provider}"
+    chosen_model = model.strip() or info["default_model"]
+
+    try:
+        if provider == "gemini":
+            if not api_key:
+                return False, "Missing Gemini API key."
+            client = genai.Client(api_key=api_key)
+            client.models.generate_content(model=chosen_model, contents="Reply OK")
+            return True, f"Connected ({chosen_model})"
+
+        if provider == "claude":
+            if not api_key:
+                return False, "Missing Claude API key."
+            resp = httpx2.post(
+                f"{info['base_url']}/messages",
+                headers={
+                    "x-api-key": api_key,
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                },
+                json={
+                    "model": chosen_model,
+                    "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "Reply OK"}],
+                },
+                timeout=20.0,
+            )
+            if resp.status_code == 200:
+                return True, f"Connected ({chosen_model})"
+            return False, f"HTTP {resp.status_code}: {resp.text[:160]}"
+
+        # OpenAI-compatible (groq, openrouter, ollama, openai)
+        headers = {"Content-Type": "application/json"}
+        if provider != "ollama":
+            if not api_key:
+                return False, f"Missing {info['label']} API key."
+            headers["Authorization"] = f"Bearer {api_key}"
+        resp = httpx2.post(
+            f"{info['base_url']}/chat/completions",
+            headers=headers,
+            json={
+                "model": chosen_model,
+                "max_tokens": 16,
+                "messages": [{"role": "user", "content": "Reply OK"}],
+            },
+            timeout=20.0,
+        )
+        if resp.status_code == 200:
+            return True, f"Connected ({chosen_model})"
+        return False, f"HTTP {resp.status_code}: {resp.text[:160]}"
+    except Exception as exc:
+        return False, str(exc)[:180]
+
+
+def _fn_to_openai_schema(fn: Callable[..., Any]) -> dict[str, Any]:
+    sig = inspect.signature(fn)
+    props: dict[str, Any] = {}
+    required: list[str] = []
+    for pname, param in sig.parameters.items():
+        ann = param.annotation
+        ptype = "string"
+        if ann is int:
+            ptype = "integer"
+        elif ann is bool:
+            ptype = "boolean"
+        elif ann is list[str] or getattr(ann, "__origin__", None) is list:
+            ptype = "array"
+        entry: dict[str, Any] = {"type": ptype}
+        if ptype == "array":
+            entry["items"] = {"type": "string"}
+        props[pname] = entry
+        if param.default is inspect.Parameter.empty:
+            required.append(pname)
+    return {
+        "type": "function",
+        "function": {
+            "name": fn.__name__,
+            "description": (fn.__doc__ or "").strip(),
+            "parameters": {
+                "type": "object",
+                "properties": props,
+                "required": required,
+            },
+        },
+    }
+
+
+async def _mcp_list_tools(url: str, api_key: str) -> list[dict[str, Any]]:
+    http_client = httpx2.AsyncClient(
+        headers={"Authorization": f"Bearer {api_key}"}, timeout=30.0
+    )
+    async with http_client:
+        async with streamable_http_client(url, http_client=http_client) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                res = await session.list_tools()
+                return [
+                    {
+                        "name": t.name,
+                        "description": t.description or "",
+                        "inputSchema": getattr(t, "input_schema", None) or {},
+                    }
+                    for t in res.tools
+                ]
+
+
+async def _mcp_call_tool(
+    url: str, api_key: str, tool_name: str, arguments: dict[str, Any]
+) -> str:
+    http_client = httpx2.AsyncClient(
+        headers={"Authorization": f"Bearer {api_key}"}, timeout=30.0
+    )
+    async with http_client:
+        async with streamable_http_client(url, http_client=http_client) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                res = await session.call_tool(tool_name, arguments)
+                parts = []
+                for item in res.content:
+                    txt = getattr(item, "text", None)
+                    parts.append(txt if txt is not None else str(item))
+                return "\n".join(parts) if parts else "(Tool returned no content)"
+
+
+class NyxAgent:
+    """Multi-provider (Gemini, Groq, OpenRouter, Ollama, OpenAI, Claude) + Superworks MCP + PC/ADB agent."""
+
+    def __init__(
+        self,
+        confirm_fn: Optional[Callable[[str, str], bool]] = None,
+        status_fn: Optional[Callable[[str], None]] = None,
+    ):
+        self.cfg = load_config()
+        self.provider = self.cfg.get("provider", "gemini")
+        self.model = self._resolve_model()
+        self.confirm_fn = confirm_fn
+        self.status_fn = status_fn
+        self.gemini_history: list[types.Content] = []
+        self.oai_history: list[dict[str, Any]] = []
+        self._sw_tools_cache: list[dict[str, Any]] | None = None
+
+    def _resolve_model(self) -> str:
+        prov = self.cfg.get("provider", "gemini")
+        models = self.cfg.get("models", {})
+        if models.get(prov):
+            return models[prov]
+        if prov == "gemini" and self.cfg.get("gemini_model"):
+            return self.cfg["gemini_model"]
+        return PROVIDERS.get(prov, PROVIDERS["gemini"])["default_model"]
+
+    def reload_config(self):
+        self.cfg = load_config()
+        self.provider = self.cfg.get("provider", "gemini")
+        self.model = self._resolve_model()
+
+    def _system_prompt(self) -> str:
+        user_name = (self.cfg.get("user_name") or "").strip()
+        lang = (self.cfg.get("language") or "English").strip()
+        extra = []
+        if user_name:
+            extra.append(f"The user's name is {user_name}.")
+        if lang and lang.lower() != "english":
+            extra.append(f"Reply in {lang} unless the user writes in another language.")
+        if extra:
+            return BASE_SYSTEM_PROMPT + "\n" + " ".join(extra)
+        return BASE_SYSTEM_PROMPT
+
+    def _emit_status(self, text: str):
+        if self.status_fn is not None:
+            try:
+                self.status_fn(text)
+            except Exception:
+                pass
+
+    def reset(self):
+        self.gemini_history.clear()
+        self.oai_history.clear()
+
+    def _ask_confirm(self, title: str, details: str) -> bool:
+        if self.confirm_fn is None:
+            return True
+        return bool(self.confirm_fn(title, details))
+
+    def _ensure_sw_tools(self) -> list[dict[str, Any]]:
+        if self._sw_tools_cache is None:
+            url = self.cfg.get("superworks_mcp_url", "")
+            key = self.cfg.get("superworks_api_key", "")
+            if not url or not key:
+                return []
+            self._sw_tools_cache = asyncio.run(_mcp_list_tools(url, key))
+        return self._sw_tools_cache
+
+    def _build_tools(self):
+        def run_shell(command: str) -> str:
+            """Run a PowerShell command on this Windows PC (for ADB, scripts, system info, etc.)."""
+            if DESTRUCTIVE_SHELL_RE.search(command):
+                if not self._ask_confirm("Confirm Shell Command", command):
+                    return "Action cancelled by user."
+            env = os.environ.copy()
+            if r"C:\platform-tools" not in env.get("PATH", ""):
+                env["PATH"] = env.get("PATH", "") + r";C:\platform-tools"
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", command],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                timeout=60,
+                creationflags=flags,
+            )
+            out = (proc.stdout or "").strip()
+            err = (proc.stderr or "").strip()
+            if proc.returncode == 0:
+                return out or "(Command succeeded with no output)"
+            return f"Exit {proc.returncode}: {err or out}"
+
+        def superworks_list_tools(query: str = "") -> str:
+            """Search available Superworks MCP tools by keyword (e.g. 'chat', 'dm', 'clock', 'employee', 'leave') and return their names and input schemas."""
+            tools = self._ensure_sw_tools()
+            if not tools:
+                return "Superworks MCP is not configured."
+            needle = query.lower().strip()
+            matches = [
+                t
+                for t in tools
+                if not needle
+                or needle in t["name"].lower()
+                or needle in t["description"].lower()
+            ]
+            lines = []
+            for t in matches[:20]:
+                schema = json.dumps(t["inputSchema"], ensure_ascii=False)
+                lines.append(f"- {t['name']}: {t['description']}\n  schema: {schema}")
+            return "\n".join(lines) if lines else f"No Superworks tools matched '{query}'."
+
+        def superworks_call(tool_name: str, arguments_json: str = "{}") -> str:
+            """Call a Superworks MCP tool by exact tool_name with a JSON string of arguments."""
+            url = self.cfg.get("superworks_mcp_url", "")
+            key = self.cfg.get("superworks_api_key", "")
+            if not url or not key:
+                return "Superworks MCP is not configured."
+            try:
+                args = json.loads(arguments_json) if arguments_json.strip() else {}
+            except json.JSONDecodeError as exc:
+                return f"Invalid arguments_json: {exc}"
+
+            if tool_name in SENSITIVE_SUPERWORKS_TOOLS:
+                preview = f"Tool: {tool_name}\nArguments: {json.dumps(args, indent=2, ensure_ascii=False)}"
+                if not self._ask_confirm("Confirm Superworks Action", preview):
+                    return "Action cancelled by user."
+
+            res = asyncio.run(_mcp_call_tool(url, key, tool_name, args))
+            return res[:12000] + ("\n...(truncated)" if len(res) > 12000 else "")
+
+        def take_screenshot(show_grid: bool = True) -> str:
+            """Capture the Windows screen as a PNG and save it for visual inspection. Returns screen size and active window."""
+            res = gui.take_screenshot(show_grid=show_grid)
+            self._pending_screenshot = res[1].data
+            return res[0]
+
+        def find_and_open(name: str, kind: str = "folder") -> str:
+            """Search common PC locations (Desktop, Documents, Downloads, OneDrive, D:\\, F:\\, etc.) for a folder or file by name (supports typos/partial names) and open it."""
+            query = name.strip().lower()
+            for suffix in (" folder", " directory", " dir"):
+                if query.endswith(suffix):
+                    query = query[: -len(suffix)].strip()
+            if not query:
+                return "No folder or file name provided."
+
+            home = Path.home()
+            roots = [
+                home / "Desktop",
+                home / "Documents",
+                home / "Downloads",
+                home / "OneDrive",
+                home,
+            ]
+            for drive in ("D:\\", "E:\\", "F:\\"):
+                if os.path.exists(drive):
+                    roots.append(Path(drive))
+
+            skip_dirs = {
+                "node_modules", ".git", "__pycache__", "appdata",
+                "windows", "program files", "program files (x86)",
+                "$recycle.bin", "system volume information", "__macosx",
+            }
+            q_tokens = set(re.findall(r"[a-z0-9]+", query))
+            candidates: list[tuple[float, Path]] = []
+            seen: set[str] = set()
+
+            def scan(path: Path, depth: int):
+                if depth > 3:
+                    return
+                try:
+                    with os.scandir(path) as it:
+                        for entry in it:
+                            ename = entry.name
+                            elower = ename.lower()
+                            if elower in skip_dirs or elower.startswith("."):
+                                continue
+                            full = str(entry.path)
+                            if full in seen:
+                                continue
+                            seen.add(full)
+                            is_dir = entry.is_dir(follow_symlinks=False)
+                            want = (
+                                (kind == "folder" and is_dir)
+                                or (kind == "file" and not is_dir)
+                                or (kind == "any")
+                            )
+                            if want:
+                                e_tokens = set(re.findall(r"[a-z0-9]+", elower))
+                                score = 0.0
+                                if elower == query:
+                                    score = 10.0
+                                elif query in elower:
+                                    score = 5.0 + len(query) / max(len(elower), 1)
+                                else:
+                                    overlap = len(q_tokens & e_tokens)
+                                    ratio = difflib.SequenceMatcher(None, query, elower).ratio()
+                                    if overlap > 0 or ratio >= 0.55:
+                                        score = overlap * 2.0 + ratio
+                                if score >= 1.5:
+                                    candidates.append((score, Path(full)))
+                            if is_dir and depth < 3:
+                                scan(Path(full), depth + 1)
+                except OSError:
+                    pass
+
+            for r in roots:
+                if r.exists():
+                    scan(r, 0)
+
+            if not candidates:
+                return f"Could not find any {kind} matching '{name}' on this PC."
+
+            candidates.sort(key=lambda item: (-item[0], len(str(item[1]))))
+            _, best_path = candidates[0]
+            if best_path.is_dir():
+                subprocess.Popen(["explorer.exe", str(best_path)])
+            else:
+                os.startfile(str(best_path))
+            return f"Opened: {best_path}"
+
+        def press_hotkey(keys: list[str]) -> str:
+            """Press a single key or hotkey combination, e.g. ['enter'], ['ctrl', 'l'], ['alt', 'tab']."""
+            combo = "+".join(k.lower() for k in keys)
+            if combo in {"alt+f4", "ctrl+w", "ctrl+shift+w", "ctrl+q"}:
+                if not self._ask_confirm("Confirm Window Close Hotkey", f"Hotkey: {combo}"):
+                    return "Action cancelled by user."
+            return gui.press_hotkey(keys)
+
+        self._pending_screenshot: bytes | None = None
+
+        return [
+            find_and_open,
+            run_shell,
+            superworks_list_tools,
+            superworks_call,
+            gui.open_app_or_url,
+            gui.list_windows,
+            gui.focus_window,
+            gui.find_elements,
+            gui.click_element,
+            take_screenshot,
+            gui.click,
+            gui.type_text,
+            press_hotkey,
+            gui.scroll,
+        ]
+
+    def chat(
+        self,
+        user_text: str = "",
+        cancel_check: Optional[Callable[[], bool]] = None,
+        audio_bytes: Optional[bytes] = None,
+    ) -> str:
+        if self.provider == "gemini":
+            return self._chat_gemini(user_text, cancel_check, audio_bytes)
+        if self.provider == "claude":
+            return self._chat_claude(user_text, cancel_check, audio_bytes)
+        return self._chat_openai_compat(user_text, cancel_check, audio_bytes)
+
+    def _chat_gemini(
+        self,
+        user_text: str,
+        cancel_check: Optional[Callable[[], bool]],
+        audio_bytes: Optional[bytes],
+    ) -> str:
+        key = get_gemini_api_key(self.cfg)
+        if not key:
+            return "Missing Gemini API key. Open Settings -> AI & Voice to add it."
+        client = genai.Client(api_key=key)
+        tools = self._build_tools()
+        tool_map = {fn.__name__: fn for fn in tools}
+
+        parts: list[types.Part] = []
+        if audio_bytes:
+            parts.append(types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav"))
+            parts.append(
+                types.Part.from_text(
+                    text=user_text
+                    or "Listen to the user's voice instruction, briefly state what you heard, and execute ONLY what they asked."
+                )
+            )
+        else:
+            parts.append(types.Part.from_text(text=user_text))
+
+        self.gemini_history.append(types.Content(role="user", parts=parts))
+
+        config = types.GenerateContentConfig(
+            system_instruction=self._system_prompt(),
+            tools=tools,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                disable=True
+            ),
+        )
+
+        for _ in range(20):
+            if cancel_check and cancel_check():
+                return "(Stopped by user.)"
+            resp = client.models.generate_content(
+                model=self.model,
+                contents=self.gemini_history,
+                config=config,
+            )
+            if cancel_check and cancel_check():
+                return "(Stopped by user.)"
+            cand = resp.candidates[0]
+            self.gemini_history.append(cand.content)
+
+            fn_calls = [p.function_call for p in cand.content.parts if p.function_call]
+            if not fn_calls:
+                text_parts = [p.text for p in cand.content.parts if p.text]
+                return "\n".join(text_parts).strip() or "(Done)"
+
+            response_parts = []
+            extra_image_parts = []
+            for fc in fn_calls:
+                if cancel_check and cancel_check():
+                    return "(Stopped by user.)"
+                self._emit_status(f"Running {fc.name}...")
+                fn = tool_map.get(fc.name)
+                args = dict(fc.args or {})
+                try:
+                    result = fn(**args) if fn else f"Unknown tool: {fc.name}"
+                except Exception as exc:
+                    result = f"Tool error: {exc}"
+
+                response_parts.append(
+                    types.Part.from_function_response(
+                        name=fc.name,
+                        response={"result": str(result)},
+                    )
+                )
+                if fc.name == "take_screenshot" and self._pending_screenshot:
+                    extra_image_parts.append(
+                        types.Part.from_bytes(
+                            data=self._pending_screenshot, mime_type="image/png"
+                        )
+                    )
+                    self._pending_screenshot = None
+
+            self.gemini_history.append(
+                types.Content(role="user", parts=response_parts + extra_image_parts)
+            )
+
+        return "Reached maximum tool-calling steps without a final answer."
+
+    def _transcribe_with_gemini_fallback(self, audio_bytes: bytes) -> str:
+        """If current provider isn't Gemini, use Gemini (if key exists) or local Vosk to transcribe audio."""
+        gem_key = get_gemini_api_key(self.cfg)
+        if gem_key:
+            try:
+                client = genai.Client(api_key=gem_key)
+                resp = client.models.generate_content(
+                    model="gemini-2.5-flash",
+                    contents=[
+                        types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav"),
+                        types.Part.from_text(text="Transcribe this audio verbatim. Return only the spoken words."),
+                    ],
+                )
+                return (resp.text or "").strip()
+            except Exception:
+                pass
+        return "(Voice audio could not be transcribed for this provider; switch to Gemini for native audio.)"
+
+    def _chat_openai_compat(
+        self,
+        user_text: str,
+        cancel_check: Optional[Callable[[], bool]],
+        audio_bytes: Optional[bytes],
+    ) -> str:
+        info = PROVIDERS[self.provider]
+        key = get_provider_key(self.provider, self.cfg)
+        if self.provider != "ollama" and not key:
+            return f"Missing {info['label']} API key. Open Settings -> AI & Voice to add it."
+
+        if audio_bytes and not user_text:
+            user_text = self._transcribe_with_gemini_fallback(audio_bytes)
+
+        tools = self._build_tools()
+        tool_map = {fn.__name__: fn for fn in tools}
+        oai_tools = [_fn_to_openai_schema(fn) for fn in tools]
+
+        self.oai_history.append({"role": "user", "content": user_text})
+        headers = {"Content-Type": "application/json"}
+        if self.provider != "ollama":
+            headers["Authorization"] = f"Bearer {key}"
+
+        for _ in range(20):
+            if cancel_check and cancel_check():
+                return "(Stopped by user.)"
+            messages = [{"role": "system", "content": self._system_prompt()}] + self.oai_history
+            resp = httpx2.post(
+                f"{info['base_url']}/chat/completions",
+                headers=headers,
+                json={
+                    "model": self.model,
+                    "messages": messages,
+                    "tools": oai_tools,
+                    "tool_choice": "auto",
+                },
+                timeout=60.0,
+            )
+            if resp.status_code != 200:
+                return f"{info['label']} API error ({resp.status_code}): {resp.text[:220]}"
+
+            data = resp.json()
+            msg = data["choices"][0]["message"]
+            self.oai_history.append(msg)
+
+            tool_calls = msg.get("tool_calls") or []
+            if not tool_calls:
+                return (msg.get("content") or "").strip() or "(Done)"
+
+            for tc in tool_calls:
+                if cancel_check and cancel_check():
+                    return "(Stopped by user.)"
+                fname = tc["function"]["name"]
+                self._emit_status(f"Running {fname}...")
+                try:
+                    args = json.loads(tc["function"].get("arguments") or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                fn = tool_map.get(fname)
+                try:
+                    result = fn(**args) if fn else f"Unknown tool: {fname}"
+                except Exception as exc:
+                    result = f"Tool error: {exc}"
+                self.oai_history.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": str(result),
+                    }
+                )
+
+        return "Reached maximum tool-calling steps without a final answer."
+
+    def _chat_claude(
+        self,
+        user_text: str,
+        cancel_check: Optional[Callable[[], bool]],
+        audio_bytes: Optional[bytes],
+    ) -> str:
+        key = get_provider_key("claude", self.cfg)
+        if not key:
+            return "Missing Claude API key. Open Settings -> AI & Voice to add it."
+
+        if audio_bytes and not user_text:
+            user_text = self._transcribe_with_gemini_fallback(audio_bytes)
+
+        tools = self._build_tools()
+        tool_map = {fn.__name__: fn for fn in tools}
+        claude_tools = [
+            {
+                "name": s["function"]["name"],
+                "description": s["function"]["description"],
+                "input_schema": s["function"]["parameters"],
+            }
+            for s in (_fn_to_openai_schema(fn) for fn in tools)
+        ]
+
+        self.oai_history.append({"role": "user", "content": user_text})
+        headers = {
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+
+        for _ in range(20):
+            if cancel_check and cancel_check():
+                return "(Stopped by user.)"
+            resp = httpx2.post(
+                f"{PROVIDERS['claude']['base_url']}/messages",
+                headers=headers,
+                json={
+                    "model": self.model,
+                    "max_tokens": 1024,
+                    "system": self._system_prompt(),
+                    "messages": self.oai_history,
+                    "tools": claude_tools,
+                },
+                timeout=60.0,
+            )
+            if resp.status_code != 200:
+                return f"Claude API error ({resp.status_code}): {resp.text[:220]}"
+
+            data = resp.json()
+            blocks = data.get("content") or []
+            self.oai_history.append({"role": "assistant", "content": blocks})
+
+            tool_uses = [b for b in blocks if b.get("type") == "tool_use"]
+            if not tool_uses:
+                texts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
+                return "\n".join(texts).strip() or "(Done)"
+
+            tool_results = []
+            for tu in tool_uses:
+                if cancel_check and cancel_check():
+                    return "(Stopped by user.)"
+                fname = tu["name"]
+                self._emit_status(f"Running {fname}...")
+                fn = tool_map.get(fname)
+                args = tu.get("input") or {}
+                try:
+                    result = fn(**args) if fn else f"Unknown tool: {fname}"
+                except Exception as exc:
+                    result = f"Tool error: {exc}"
+                tool_results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tu["id"],
+                        "content": str(result),
+                    }
+                )
+            self.oai_history.append({"role": "user", "content": tool_results})
+
+        return "Reached maximum tool-calling steps without a final answer."
