@@ -8,7 +8,7 @@ import wave
 from pathlib import Path
 
 import sounddevice as sd
-from PyQt6.QtCore import QThread, pyqtSignal
+from PySide6.QtCore import QThread, Signal as pyqtSignal
 from vosk import KaldiRecognizer, Model, SetLogLevel
 
 SetLogLevel(-1)
