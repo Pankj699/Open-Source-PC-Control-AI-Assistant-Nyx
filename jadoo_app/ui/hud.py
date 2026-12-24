@@ -498,6 +498,7 @@ class ChatPage(QWidget):
         self.orb = StatusOrb()
         name = QLabel(cat_name)
         name.setFont(theme.sans(10.5, bold=True))
+        self.name_lbl = name
         new = IconButton("refresh", 26)
         new.setToolTip("New conversation")
         new.clicked.connect(self.clear_clicked)
@@ -586,6 +587,11 @@ class ChatPage(QWidget):
 
         self._typer = QTimer(self, interval=20, timeout=self._type_step)
         self._last_who = ""
+
+    def set_cat_name(self, cat_name: str) -> None:
+        self.cat_name = cat_name
+        self.name_lbl.setText(cat_name)
+        self.input.setPlaceholderText(f"Message {cat_name}…")
 
     def set_starters(self, hint: str, chips: list[tuple[str, str]]) -> None:
         """The empty chat's hint and suggestions (in the chosen language)."""
@@ -1251,6 +1257,13 @@ class SettingsPage(QWidget):
         you.add(_row("Language", self.lang_pick))
 
         jadoo = Card()
+        self.avatar_pick = Segmented(
+            [("spidyy", "Spidyy"), ("nyx", "Nyx")],
+            getattr(self.s, "avatar", "spidyy"),
+            small=True,
+        )
+        self.avatar_pick.changed.connect(self._set_avatar)
+        jadoo.add(_row("Avatar", self.avatar_pick))
         self.scale = QSlider(Qt.Horizontal)
         self.scale.setRange(70, 150)
         self.scale.setSingleStep(5)
@@ -1304,6 +1317,13 @@ class SettingsPage(QWidget):
             lay.addWidget(card)
         lay.addStretch()
         return w
+
+    def _set_avatar(self, v: str) -> None:
+        if self._loading:
+            return
+        self.s.avatar = v
+        self.s.cat_name = "Spidyy" if v == "spidyy" else "Nyx"
+        self.saved.emit()
 
     def _set_profile_enabled(self, idx: int, on: bool) -> None:
         if self._loading:

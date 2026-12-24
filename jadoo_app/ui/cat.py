@@ -25,6 +25,7 @@ from PySide6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QImage, QPai
 from PySide6.QtWidgets import QWidget
 
 from .cat_rig import EYE, Pose, Spring, _accent, _heart, draw_cat
+from .spidyy_rig import draw_spidyy
 
 HOP_GRAVITY = 900.0     # rig units/s^2 for little hops
 BLINK_TIME = 0.26       # seconds to vanish (and again to reappear)
@@ -75,6 +76,7 @@ class CatWidget(QWidget):
         self.head_top = QPointF(self.width() / 2, 20)
 
         self.state = "idle"
+        self.avatar = "spidyy"
         self.t = 0.0
         self.rest_dir = random.choice((-1, 1))
 
@@ -1428,6 +1430,10 @@ class CatWidget(QWidget):
             p.drawArc(QRectF(hc.x() - r2, hc.y() - r2, 2 * r2, 2 * r2), (-spin * 2) * 16, 200 * 16)
         p.restore()
 
+    def set_avatar(self, avatar: str) -> None:
+        self.avatar = "spidyy" if str(avatar).lower() == "spidyy" else "nyx"
+        self.update()
+
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -1440,15 +1446,16 @@ class CatWidget(QWidget):
         teleporting = self.mode == "blink"
         if teleporting and self._tp == "portal":
             self._paint_portal(p)
+        draw_fn = draw_spidyy if self.avatar == "spidyy" else draw_cat
         if alpha > 0.995 and not (teleporting and (self._tp_dy or self._glitch)):
-            _paws, top = draw_cat(p, self.pose(), self.base, self.k, self.geo)
+            _paws, top = draw_fn(p, self.pose(), self.base, self.k, self.geo)
         else:   # render once to an image: fades without seams, can be sliced/clipped
             dpr = self.devicePixelRatioF()
             img = QImage(self.size() * dpr, QImage.Format_ARGB32_Premultiplied)
             img.setDevicePixelRatio(dpr)
             img.fill(Qt.transparent)
             ip = QPainter(img)
-            _paws, top = draw_cat(ip, self.pose(), self.base, self.k, self.geo)
+            _paws, top = draw_fn(ip, self.pose(), self.base, self.k, self.geo)
             ip.end()
             p.save()
             if self._tp_dy > 0:                       # sinking into the portal

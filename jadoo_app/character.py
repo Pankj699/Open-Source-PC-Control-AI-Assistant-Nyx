@@ -109,4 +109,19 @@ def load_custom(root: Path | None = None) -> dict | None:
     return merged
 
 
-CURRENT: dict = load_custom() or CHARACTERS[character_key()]
+CURRENT: dict = load_custom() or dict(CHARACTERS[character_key()])
+try:
+    _cfg_path = _root() / "nyx_config.json"
+    _av = "spidyy"
+    if _cfg_path.exists():
+        _av = (json.loads(_cfg_path.read_text(encoding="utf-8")).get("avatar") or "spidyy").lower()
+    if _av == "spidyy":
+        CURRENT["name"] = "Spidyy"
+        CURRENT["accent"] = (239, 68, 68)
+        CURRENT["accent_hex"] = "#ef4444"
+    else:
+        CURRENT["name"] = "Nyx"
+        CURRENT["accent"] = (186, 226, 92)
+        CURRENT["accent_hex"] = "#bae25c"
+except Exception:
+    pass

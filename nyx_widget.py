@@ -8,6 +8,7 @@ import winsound
 from pathlib import Path
 
 import sounddevice as sd
+import keyboard
 import win32com.client
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 from PySide6.QtGui import QIcon
@@ -117,7 +118,9 @@ class AgentWorker(QThread):
 def sync_nyx_to_jadoo_settings(cfg: dict) -> Settings:
     """Populate Jadoo's Settings object from nyx_config.json."""
     s = Settings()
-    s.cat_name = cfg.get("cat_name", "Nyx") or "Nyx"
+    avatar = (cfg.get("avatar") or "spidyy").lower()
+    s.avatar = "spidyy" if avatar == "spidyy" else "nyx"
+    s.cat_name = cfg.get("cat_name") or ("Spidyy" if s.avatar == "spidyy" else "Nyx")
     s.user_name = cfg.get("user_name", "")
     s.language = cfg.get("language", "English")
     s.scale = max(0.7, min(1.5, float(cfg.get("pet_size", 130)) / 130.0))
@@ -146,6 +149,12 @@ def sync_nyx_to_jadoo_settings(cfg: dict) -> Settings:
     s.focus_minutes = int(cfg.get("focus_minutes", 25))
     s.break_minutes = int(cfg.get("break_minutes", 5))
     s.focus_nap = bool(cfg.get("nap_on_taskbar", False))
+    if cfg.get("hotkey_chat"):
+        s.hotkey_chat = cfg["hotkey_chat"]
+    if cfg.get("hotkey_voice"):
+        s.hotkey_voice = cfg["hotkey_voice"]
+    if cfg.get("hotkey_quick"):
+        s.hotkey_quick = cfg["hotkey_quick"]
     s.mcp_url = cfg.get("superworks_mcp_url", "")
     s.mcp_key = cfg.get("superworks_api_key", "")
     s.onboarded = True
@@ -155,6 +164,7 @@ def sync_nyx_to_jadoo_settings(cfg: dict) -> Settings:
 def sync_jadoo_settings_to_nyx(s: Settings) -> None:
     """Persist Jadoo's Settings changes back into nyx_config.json."""
     cfg = load_config()
+    cfg["avatar"] = getattr(s, "avatar", "spidyy")
     cfg["cat_name"] = s.cat_name
     cfg["user_name"] = s.user_name
     cfg["language"] = s.language
@@ -179,6 +189,9 @@ def sync_jadoo_settings_to_nyx(s: Settings) -> None:
     cfg["focus_minutes"] = int(s.focus_minutes)
     cfg["break_minutes"] = int(s.break_minutes)
     cfg["nap_on_taskbar"] = bool(s.focus_nap)
+    cfg["hotkey_chat"] = s.hotkey_chat
+    cfg["hotkey_voice"] = s.hotkey_voice
+    cfg["hotkey_quick"] = s.hotkey_quick
     if s.mcp_url:
         cfg["superworks_mcp_url"] = s.mcp_url
     if s.mcp_key:
@@ -190,14 +203,18 @@ def sync_jadoo_settings_to_nyx(s: Settings) -> None:
 class NyxController(QObject):
     """Wires Jadoo's CatWidget, Hud, and RadialMenu to NyxAgent + WakeWordListener."""
 
+    _hotkey_fired = Signal(str)
+
     def __init__(self, app: QApplication):
         super().__init__()
         self.app = app
         self.agent = NyxAgent()
         self.settings = sync_nyx_to_jadoo_settings(self.agent.cfg)
+        self._active_avatar = getattr(self.settings, "avatar", "spidyy")
         self.memory = MemoryShim(self.settings)
 
         self.cat = CatWidget(self.settings.scale, can_wander=lambda: bool(self.settings.wander))
+        self.cat.set_avatar(getattr(self.settings, "avatar", "spidyy"))
         self.hud = Hud(self.cat, self.settings, self.memory, self._test_provider)
         self._menu: RadialMenu | None = None
 
@@ -213,6 +230,10 @@ class NyxController(QObject):
         self.hud.clear_clicked.connect(self.reset_session)
         self.hud.settings_saved.connect(self._on_settings_saved)
         self.hud.confirm_answered.connect(self._on_confirm_answered)
+        self.hud.settings.hotkey_capture.connect(self._on_hotkey_capture)
+        self._hotkey_fired.connect(self._on_hotkey_action)
+        self._registered_hotkeys: list = []
+        self._register_hotkeys()
 
         # Wire CatWidget interactions
         self.cat.clicked.connect(self.toggle_chat)
@@ -222,6 +243,12 @@ class NyxController(QObject):
         self._focus_secs = 0
         self._focus_timer = QTimer(self)
         self._focus_timer.timeout.connect(self._tick_focus)
+
+        # Auto-nap after 60s of inactivity
+        self._nap_timer = QTimer(self)
+        self._nap_timer.setSingleShot(True)
+        self._nap_timer.timeout.connect(self._go_to_nap)
+        self._touch_activity()
 
         # Offline Vosk wake-word listener
         self.wake_listener = WakeWordListener(self.agent.cfg.get("wake_words"))
@@ -253,12 +280,29 @@ class NyxController(QObject):
     def _test_provider(self, provider: str, key: str, model: str = "") -> tuple[bool, str]:
         return test_provider_connection(provider, key, model)
 
+    def _touch_activity(self):
+        if getattr(self.cat, "state", "idle") == "sleeping":
+            self.cat.set_state("idle")
+        self._nap_timer.start(60_000)
+
+    def _go_to_nap(self):
+        if (
+            (self.worker and self.worker.isRunning())
+            or self._is_recording
+            or self.hud.is_open()
+        ):
+            self._nap_timer.start(30_000)
+            return
+        self.cat.set_state("sleeping")
+
     def toggle_chat(self):
+        self._touch_activity()
         if self._menu is not None and self._menu.isVisible():
             self._menu.close()
         self.hud.toggle_chat()
 
     def show_radial_menu(self, head):
+        self._touch_activity()
         self.hud.close_panel()
         items = [
             ("chat", "CHAT", self.toggle_chat),
@@ -283,7 +327,7 @@ class NyxController(QObject):
             mins = int(self.settings.focus_minutes or 25)
             self._focus_secs = mins * 60
             self._focus_timer.start(1000)
-            self.cat.set_state("sleep" if self.settings.focus_nap else "idle")
+            self.cat.set_state("sleeping" if self.settings.focus_nap else "idle")
             self.hud.say(f"Focus started: {mins} minutes. You got this!", seconds=3.5)
 
     def _tick_focus(self):
@@ -305,6 +349,7 @@ class NyxController(QObject):
     def handle_send(self, prompt: str):
         if self.worker and self.worker.isRunning():
             return
+        self._touch_activity()
         self._last_was_voice = False
         self.hud.chat.add("you", prompt)
         self._start_worker(prompt=prompt)
@@ -391,6 +436,7 @@ class NyxController(QObject):
         if self.settings.speak and self._last_was_voice:
             speak_text_async(text, cute=bool(self.settings.cute_voice))
             QTimer.singleShot(2500, lambda: self.cat.set_state("idle"))
+        self._nap_timer.start(60_000)
 
     def _on_wake_triggered(self):
         if self.worker and self.worker.isRunning():
@@ -406,12 +452,65 @@ class NyxController(QObject):
         self.hud.chat.add("you", "🎤 Voice instruction")
         self._start_worker(audio_bytes=wav_bytes)
 
+    def _clear_hotkeys(self):
+        for hk in self._registered_hotkeys:
+            try:
+                keyboard.remove_hotkey(hk)
+            except Exception:
+                pass
+        self._registered_hotkeys.clear()
+
+    def _register_hotkeys(self):
+        self._clear_hotkeys()
+        pairs = [
+            (self.settings.hotkey_chat, "chat"),
+            (self.settings.hotkey_voice, "talk"),
+            (self.settings.hotkey_quick, "quick"),
+        ]
+        for combo, act in pairs:
+            if combo:
+                try:
+                    hk = keyboard.add_hotkey(combo, lambda a=act: self._hotkey_fired.emit(a))
+                    self._registered_hotkeys.append(hk)
+                except Exception:
+                    pass
+
+    def _on_hotkey_capture(self, capturing: bool):
+        if capturing:
+            self._clear_hotkeys()
+        else:
+            self._register_hotkeys()
+
+    def _on_hotkey_action(self, action: str):
+        if action == "chat":
+            self.toggle_chat()
+        elif action == "talk":
+            self.toggle_talk()
+        elif action == "quick":
+            if self._menu is not None and self._menu.isVisible():
+                self._menu.close()
+            else:
+                self.show_radial_menu(self.cat.head_anchor())
+
     def _on_settings_saved(self):
+        new_av = getattr(self.settings, "avatar", "spidyy")
         sync_jadoo_settings_to_nyx(self.settings)
+        if new_av != self._active_avatar:
+            import subprocess
+            self._clear_hotkeys()
+            self.wake_listener.stop()
+            self.wake_listener.wait(800)
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve())], cwd=str(APP_DIR))
+            self.app.quit()
+            return
         self.agent.reload_config()
+        self.cat.set_avatar(new_av)
+        self.hud.chat.set_cat_name(self.settings.cat_name)
         self.wake_listener.set_paused(not bool(self.settings.wake_word))
+        self._register_hotkeys()
 
     def quit_app(self):
+        self._clear_hotkeys()
         self.wake_listener.stop()
         self.wake_listener.wait(1000)
         self.app.quit()
