@@ -45,11 +45,32 @@ You can either:
 - **Android ADB Commands:**
   Install Android Platform Tools (`adb.exe`) in `C:\platform-tools` or add `adb` to your Windows `PATH`.
 
-### 5. Run Nyx
+### 5. Run (Windows)
 ```powershell
 pythonw nyx_widget.py
 ```
 Or double-click **`launch_nyx.vbs`** (you can also create a Desktop shortcut to `launch_nyx.vbs` using `assets\nyx.ico`).
+
+---
+
+## Setup Guide (Linux)
+
+### 1. System Packages (Ubuntu / Debian)
+```bash
+sudo apt update
+sudo apt install -y python3-pip python3-venv libportaudio2 xclip wmctrl xdotool speech-dispatcher
+```
+*(Note: On Wayland, global hotkeys/screen clicking work best under an X11 session or XWayland.)*
+
+### 2. Clone, Install & Run
+```bash
+git clone https://github.com/Pankj699/Open-Source-PC-Control-AI-Assistant-Nyx.git
+cd Open-Source-PC-Control-AI-Assistant-Nyx
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp nyx_config.example.json nyx_config.json
+python3 nyx_widget.py
+```
 
 ---
 

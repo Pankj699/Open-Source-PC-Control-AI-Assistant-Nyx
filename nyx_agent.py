@@ -4,7 +4,9 @@ import inspect
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -68,12 +70,17 @@ SENSITIVE_SUPERWORKS_TOOLS = {
     "superworks_hrms_approve_expense",
 }
 
+IS_WIN = sys.platform == "win32"
+
 DESTRUCTIVE_SHELL_RE = re.compile(
-    r"\b(rm|del|rmdir|rd|remove-item|format|shutdown|restart-computer|taskkill|reg\s+delete)\b",
+    r"\b(rm|del|rmdir|rd|remove-item|format|shutdown|restart-computer|taskkill|reg\s+delete|mkfs|poweroff|reboot)\b",
     re.IGNORECASE,
 )
 
-BASE_SYSTEM_PROMPT = """You are Nyx, a precise, strictly obedient Windows PC & Superworks assistant.
+OS_LABEL = "Windows" if IS_WIN else "Linux"
+SHELL_HINT = "PowerShell/CMD commands" if IS_WIN else "Bash/shell commands"
+
+BASE_SYSTEM_PROMPT = f"""You are Nyx, a precise, strictly obedient {OS_LABEL} PC & Superworks assistant.
 
 CRITICAL RULES:
 1. DO ONLY WHAT THE USER EXPLICITLY ASKED. Never invent extra steps, never explore webpages, never click unrelated elements, and NEVER close windows/tabs/apps unless the user explicitly asks you to close them.
@@ -81,11 +88,11 @@ CRITICAL RULES:
 3. Always use the simplest, most direct tool for the job, and stop immediately once the requested task is done.
 
 Available tools:
-- Windows PC:
-  * `find_and_open(name, kind="folder")`: Search this PC (Desktop, Documents, Downloads, OneDrive, D:\\, F:\\, etc.) for a folder or file by name (even with typos) and open it in File Explorer. ALWAYS use this when the user asks to open a folder or file by name!
-  * `run_shell(command)`: PowerShell/CMD commands, `adb` commands (e.g. `C:\\platform-tools\\adb.exe devices`), scripts.
+- PC Control:
+  * `find_and_open(name, kind="folder")`: Search this PC (Desktop, Documents, Downloads, Home/Projects, drives) for a folder or file by name (even with typos) and open it in the file manager. ALWAYS use this when the user asks to open a folder or file by name!
+  * `run_shell(command)`: {SHELL_HINT}, `adb` commands, scripts.
   * `open_app_or_url(target)`: Launch apps by exact exe/command, or open URLs.
-  * Windows GUI (ONLY use when the user asks to interact with a screen/UI): `list_windows`, `focus_window`, `find_elements`, `click_element`, `take_screenshot`, `click`, `type_text`, `press_hotkey`, `scroll`.
+  * Desktop GUI (ONLY use when the user asks to interact with a screen/UI): `list_windows`, `focus_window`, `find_elements`, `click_element`, `take_screenshot`, `click`, `type_text`, `press_hotkey`, `scroll`.
 - Superworks MCP (`superworks_list_tools(query)` and `superworks_call(tool_name, arguments_json)`):
   * Common tools: `superworks_hrms_get_current_timing`, `superworks_hrms_clock_in`, `superworks_hrms_clock_out`, `superworks_hrms_list_employees`, `superworks_chat_list_dms`, `superworks_chat_send_dm`, `superworks_chat_list_channels`, `superworks_chat_send_message`.
   * Always use Superworks MCP tools for Superworks tasks instead of browser clicking.
@@ -106,15 +113,16 @@ def get_gemini_api_key(cfg: dict[str, Any] | None = None) -> str:
     key = os.environ.get("GOOGLE_API_KEY", "").strip()
     if key:
         return key
-    try:
-        import winreg
+    if IS_WIN:
+        try:
+            import winreg
 
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as reg:
-            val, _ = winreg.QueryValueEx(reg, "GOOGLE_API_KEY")
-            if val:
-                return str(val).strip()
-    except OSError:
-        pass
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as reg:
+                val, _ = winreg.QueryValueEx(reg, "GOOGLE_API_KEY")
+                if val:
+                    return str(val).strip()
+        except OSError:
+            pass
     return ""
 
 
@@ -323,16 +331,21 @@ class NyxAgent:
 
     def _build_tools(self):
         def run_shell(command: str) -> str:
-            """Run a PowerShell command on this Windows PC (for ADB, scripts, system info, etc.)."""
+            """Run a shell command on this PC (PowerShell on Windows, Bash on Linux) for ADB, scripts, system info, etc."""
             if DESTRUCTIVE_SHELL_RE.search(command):
                 if not self._ask_confirm("Confirm Shell Command", command):
                     return "Action cancelled by user."
             env = os.environ.copy()
-            if r"C:\platform-tools" not in env.get("PATH", ""):
+            if IS_WIN and r"C:\platform-tools" not in env.get("PATH", ""):
                 env["PATH"] = env.get("PATH", "") + r";C:\platform-tools"
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
+            shell_cmd = (
+                ["powershell", "-NoProfile", "-Command", command]
+                if IS_WIN
+                else ["bash", "-lc", command]
+            )
             proc = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", command],
+                shell_cmd,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -406,12 +419,17 @@ class NyxAgent:
                 home / "Desktop",
                 home / "Documents",
                 home / "Downloads",
-                home / "OneDrive",
                 home,
             ]
-            for drive in ("D:\\", "E:\\", "F:\\"):
-                if os.path.exists(drive):
-                    roots.append(Path(drive))
+            if IS_WIN:
+                roots.append(home / "OneDrive")
+                for drive in ("D:\\", "E:\\", "F:\\"):
+                    if os.path.exists(drive):
+                        roots.append(Path(drive))
+            else:
+                for p in (home / "Projects", Path("/mnt")):
+                    if p.exists():
+                        roots.append(p)
 
             skip_dirs = {
                 "node_modules", ".git", "__pycache__", "appdata",
@@ -470,10 +488,14 @@ class NyxAgent:
 
             candidates.sort(key=lambda item: (-item[0], len(str(item[1]))))
             _, best_path = candidates[0]
-            if best_path.is_dir():
-                subprocess.Popen(["explorer.exe", str(best_path)])
+            if IS_WIN:
+                if best_path.is_dir():
+                    subprocess.Popen(["explorer.exe", str(best_path)])
+                else:
+                    os.startfile(str(best_path))
             else:
-                os.startfile(str(best_path))
+                opener = shutil.which("xdg-open") or "xdg-open"
+                subprocess.Popen([opener, str(best_path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return f"Opened: {best_path}"
 
         def press_hotkey(keys: list[str]) -> str:

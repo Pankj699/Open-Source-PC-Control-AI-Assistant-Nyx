@@ -1,19 +1,31 @@
 import ctypes
 import io
 import os
+import shutil
 import subprocess
+import sys
 import time
 from typing import Optional
 
 import pyautogui
-import pygetwindow as gw
 import pyperclip
-import uiautomation as auto
-import win32con
-import win32gui
-import win32process
 from mcp.server.mcpserver import Image, MCPServer
 from PIL import ImageDraw
+
+IS_WIN = sys.platform == "win32"
+
+if IS_WIN:
+    import pygetwindow as gw
+    import uiautomation as auto
+    import win32con
+    import win32gui
+    import win32process
+else:
+    gw = None
+    auto = None
+    win32con = None
+    win32gui = None
+    win32process = None
 
 pyautogui.FAILSAFE = False
 pyautogui.PAUSE = 0.15
@@ -21,8 +33,26 @@ pyautogui.PAUSE = 0.15
 mcp = MCPServer("windows_gui")
 
 
+def _active_window_title() -> str:
+    if IS_WIN and win32gui:
+        return win32gui.GetWindowText(win32gui.GetForegroundWindow())
+    if shutil.which("xdotool"):
+        try:
+            return subprocess.check_output(
+                ["xdotool", "getactivewindow", "getwindowname"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            ).strip()
+        except Exception:
+            pass
+    return ""
+
+
 def _force_focus_hwnd(hwnd: int) -> None:
     """Reliably bring a window handle to the foreground on Windows."""
+    if not IS_WIN:
+        return
     if win32gui.IsIconic(hwnd):
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
     else:
@@ -51,7 +81,15 @@ def _force_focus_hwnd(hwnd: int) -> None:
 
 @mcp.tool()
 def list_windows() -> str:
-    """List visible open Windows desktop and browser windows with their titles and bounds."""
+    """List visible open desktop and browser windows with their titles and bounds."""
+    if not IS_WIN:
+        if shutil.which("wmctrl"):
+            try:
+                out = subprocess.check_output(["wmctrl", "-lG"], text=True, timeout=3)
+                return out.strip() or "No visible windows found."
+            except Exception as exc:
+                return f"Could not list windows: {exc}"
+        return "Window listing on Linux requires 'wmctrl' (sudo apt install wmctrl)."
     rows = []
     for win in gw.getAllWindows():
         title = (win.title or "").strip()
@@ -66,6 +104,14 @@ def list_windows() -> str:
 @mcp.tool()
 def focus_window(title_substring: str) -> str:
     """Focus and bring to the front the first visible window whose title contains title_substring (case-insensitive)."""
+    if not IS_WIN:
+        if shutil.which("wmctrl"):
+            try:
+                subprocess.run(["wmctrl", "-a", title_substring], check=False, timeout=3)
+                return f"Requested focus for '{title_substring}'."
+            except Exception as exc:
+                return f"Could not focus window: {exc}"
+        return "Window focusing on Linux requires 'wmctrl' (sudo apt install wmctrl)."
     needle = title_substring.lower().strip()
     matches = [
         w
@@ -78,7 +124,7 @@ def focus_window(title_substring: str) -> str:
     try:
         _force_focus_hwnd(win._hWnd)
         time.sleep(0.25)
-        fg_title = win32gui.GetWindowText(win32gui.GetForegroundWindow())
+        fg_title = _active_window_title()
         return f"Focused window: {win.title} (bounds: left={win.left}, top={win.top}, width={win.width}, height={win.height}; active={fg_title})"
     except Exception as exc:
         return f"Found '{win.title}' but could not focus it: {exc}"
@@ -103,7 +149,7 @@ def take_screenshot(show_grid: bool = True):
             draw.text((5, y + 4), str(y), fill=(255, 110, 110, 255))
         shot = overlay.convert("RGB")
 
-    fg_title = win32gui.GetWindowText(win32gui.GetForegroundWindow())
+    fg_title = _active_window_title()
     buf = io.BytesIO()
     shot.save(buf, format="PNG")
     return [
@@ -159,16 +205,25 @@ def scroll(amount: int, x: Optional[int] = None, y: Optional[int] = None) -> str
 
 @mcp.tool()
 def open_app_or_url(target: str) -> str:
-    """Open a URL in the default browser or launch a Windows app/executable/file."""
-    try:
-        os.startfile(target)
+    """Open a URL in the default browser or launch an app/executable/file."""
+    if IS_WIN:
+        try:
+            os.startfile(target)
+            return f"Opened: {target}"
+        except OSError:
+            subprocess.Popen(target, shell=True)
+            return f"Launched: {target}"
+    opener = shutil.which("xdg-open")
+    if opener and (target.startswith(("http://", "https://", "/")) or os.path.exists(target)):
+        subprocess.Popen([opener, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return f"Opened: {target}"
-    except OSError:
-        subprocess.Popen(target, shell=True)
-        return f"Launched: {target}"
+    subprocess.Popen(target, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return f"Launched: {target}"
 
 
 def _resolve_uia_root(window_title_substring: str = ""):
+    if not IS_WIN or auto is None or gw is None:
+        return None
     if window_title_substring.strip():
         needle = window_title_substring.lower().strip()
         for w in gw.getAllWindows():
@@ -185,6 +240,8 @@ def find_elements(
     max_results: int = 30,
 ) -> str:
     """Find UI elements (buttons, inputs, links, list items) in a desktop app or browser window and return their exact center (x, y) coordinates."""
+    if not IS_WIN or auto is None:
+        return "UI Automation element tree is Windows-only; use take_screenshot + click on Linux."
     with auto.UIAutomationInitializerInThread():
         root = _resolve_uia_root(window_title_substring)
         needle = query.lower().strip()
@@ -219,6 +276,8 @@ def find_elements(
 @mcp.tool()
 def click_element(name_substring: str, window_title_substring: str = "") -> str:
     """Find a UI element by its text/name in a desktop app or browser window and click its exact center."""
+    if not IS_WIN or auto is None:
+        return "UI Automation element clicking is Windows-only; use take_screenshot + click on Linux."
     if window_title_substring.strip():
         focus_window(window_title_substring)
     with auto.UIAutomationInitializerInThread():

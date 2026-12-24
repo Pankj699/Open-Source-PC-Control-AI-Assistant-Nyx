@@ -1,18 +1,26 @@
 ﻿import io
 import json
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import wave
-import winsound
 from pathlib import Path
 
 import sounddevice as sd
 import keyboard
-import win32com.client
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
+
+IS_WIN = sys.platform == "win32"
+if IS_WIN:
+    import winsound
+    import win32com.client
+else:
+    winsound = None
+    win32com = None
 
 from jadoo_app.config import Settings
 from jadoo_app.ui import fonts
@@ -32,8 +40,15 @@ APP_DIR = Path(__file__).resolve().parent
 ASSET_ICO = APP_DIR / "assets" / "nyx.ico"
 
 
+def _play_chime(freq: int = 880, ms: int = 120):
+    if IS_WIN and winsound is not None:
+        threading.Thread(target=lambda: winsound.Beep(freq, ms), daemon=True).start()
+    else:
+        QApplication.beep()
+
+
 def speak_text_async(text: str, cute: bool = True):
-    """Speak a reply aloud using Windows built-in SAPI5 TTS in a daemon thread."""
+    """Speak a reply aloud using Windows SAPI5 or Linux spd-say/espeak."""
     clean = re.sub(r"[`*_#>\[\]]+", "", text).strip()
     if not clean:
         return
@@ -41,12 +56,17 @@ def speak_text_async(text: str, cute: bool = True):
 
     def _run():
         try:
-            import pythoncom
+            if IS_WIN and win32com is not None:
+                import pythoncom
 
-            pythoncom.CoInitialize()
-            speaker = win32com.client.Dispatch("SAPI.SpVoice")
-            speaker.Rate = 2 if cute else 0
-            speaker.Speak(clean)
+                pythoncom.CoInitialize()
+                speaker = win32com.client.Dispatch("SAPI.SpVoice")
+                speaker.Rate = 2 if cute else 0
+                speaker.Speak(clean)
+            else:
+                tts = shutil.which("spd-say") or shutil.which("espeak-ng") or shutil.which("espeak")
+                if tts:
+                    subprocess.run([tts, clean], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
             pass
 
@@ -336,7 +356,7 @@ class NyxController(QObject):
         else:
             self._focus_timer.stop()
             self.cat.set_state("idle")
-            threading.Thread(target=lambda: winsound.Beep(1046, 250), daemon=True).start()
+            _play_chime(1046, 250)
             self.hud.say("Focus session complete! Time for a break.", seconds=6.0)
 
     def reset_session(self):
@@ -444,7 +464,7 @@ class NyxController(QObject):
         self.cat.set_state("listening")
         self.hud.open("chat")
         self.hud.chat.set_status("listening")
-        threading.Thread(target=lambda: winsound.Beep(880, 90), daemon=True).start()
+        _play_chime(880, 90)
 
     def _on_wake_command(self, wav_bytes: bytes):
         self.wake_listener.set_paused(True)
