@@ -198,9 +198,52 @@ def draw_spidyy(
 
     p.restore()
 
+    # --- Spiderweb Cocoon ('jhale me band') when sleeping / napping ---
+    if sleep_k > 0.15:
+        p.save()
+        p.translate(bx, by - 46 * k)
+        cocoon_alpha = int(195 * sleep_k)
+        # Translucent silk wrap over body
+        silk_g = QRadialGradient(QPointF(0, 0), 42 * k)
+        silk_g.setColorAt(0.0, QColor(248, 250, 252, int(85 * sleep_k)))
+        silk_g.setColorAt(0.75, QColor(226, 232, 240, int(130 * sleep_k)))
+        silk_g.setColorAt(1.0, QColor(203, 213, 225, 0))
+        p.setBrush(silk_g)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawEllipse(QPointF(0, 2 * k), 34 * k, 46 * k)
+
+        # Radial web spokes + concentric silk rings wrapping Spidyy
+        silk_pen = QPen(QColor(241, 245, 249, cocoon_alpha), 1.15 * k)
+        p.setPen(silk_pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        # Top hanging web thread
+        p.drawLine(QPointF(0, -44 * k), QPointF(0, -82 * k))
+        for deg in range(0, 360, 36):
+            rad = math.radians(deg)
+            p.drawLine(QPointF(0, 0), QPointF(math.cos(rad) * 32 * k, math.sin(rad) * 44 * k))
+        for ring_r in (0.35, 0.62, 0.88):
+            p.drawEllipse(QPointF(0, 0), 32 * k * ring_r, 43 * k * ring_r)
+        p.restore()
+
+    # --- Gentle falling winter snow / web-fluff particles around Spidyy ---
+    b_ph = getattr(pose, "breath", 0.0)
+    p.save()
+    p.setPen(Qt.PenStyle.NoPen)
+    for i in range(18):
+        # Deterministic smooth falling loop per flake
+        speed = 0.28 + (i % 5) * 0.07
+        prog = ((b_ph * speed + i * 0.19) % 1.0)
+        fx = bx + (math.sin(i * 2.3 + b_ph * 0.6) * 48.0 + ((i * 29) % 90 - 45) * 0.55) * k
+        fy = by - 118.0 * k + prog * 124.0 * k
+        fade = math.sin(prog * math.pi)
+        alpha = int((190 if sleep_k > 0.3 else 155) * fade)
+        r = (1.3 + (i % 3) * 0.75) * k
+        p.setBrush(QColor(241, 245, 249, alpha))
+        p.drawEllipse(QPointF(fx, fy), r, r)
+    p.restore()
+
     # Floating 'z Z' sleep glyphs when napping
     if sleep_k > 0.45:
-        b_ph = getattr(pose, "breath", 0.0)
         p.save()
         f = p.font()
         f.setBold(True)
