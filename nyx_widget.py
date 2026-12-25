@@ -288,7 +288,10 @@ class NyxController(QObject):
         if saved:
             for item in saved:
                 who = "you" if item.get("role") == "user" else "cat"
-                self.hud.chat.add(who, item.get("text", ""), animate=False)
+                txt = item.get("text", "")
+                self.hud.chat.add(who, txt, animate=False)
+                if who == "you" and txt and not txt.startswith("🎤"):
+                    self.hud.chat.input.record_history(txt)
         else:
             self.hud.chat.add(
                 "cat",

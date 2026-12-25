@@ -291,6 +291,42 @@ class Field(QFrame):
 class FocusLineEdit(QLineEdit):
     focus_changed = Signal(bool)
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._history: list[str] = []
+        self._hist_idx: int = 0
+        self._draft: str = ""
+
+    def record_history(self, text: str) -> None:
+        t = text.strip()
+        if t and (not self._history or self._history[-1] != t):
+            self._history.append(t)
+        self._hist_idx = len(self._history)
+        self._draft = ""
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Up and self._history:
+            if self._hist_idx == len(self._history):
+                self._draft = self.text()
+            if self._hist_idx > 0:
+                self._hist_idx -= 1
+                self.setText(self._history[self._hist_idx])
+                self.setCursorPosition(len(self.text()))
+            e.accept()
+            return
+        if e.key() == Qt.Key_Down and self._history:
+            if self._hist_idx < len(self._history) - 1:
+                self._hist_idx += 1
+                self.setText(self._history[self._hist_idx])
+                self.setCursorPosition(len(self.text()))
+            elif self._hist_idx == len(self._history) - 1:
+                self._hist_idx = len(self._history)
+                self.setText(self._draft)
+                self.setCursorPosition(len(self.text()))
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
     def focusInEvent(self, e):
         self.focus_changed.emit(True)
         super().focusInEvent(e)
@@ -784,6 +820,7 @@ class ChatPage(QWidget):
             self.clear_attachments()
             self.submitted_files.emit(text, attached)
         elif text:
+            self.input.record_history(text)
             self.input.clear()
             self.submitted.emit(text)
 
