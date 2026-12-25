@@ -335,6 +335,7 @@ class NyxAgent:
                             "turns": old[-40:],
                         }],
                     }
+                    self._saved_turns = old[-40:]
                     self.save_history_now()
             except Exception:
                 pass
