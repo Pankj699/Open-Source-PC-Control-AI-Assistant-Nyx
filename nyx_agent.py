@@ -296,7 +296,7 @@ class NyxAgent:
             data = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
             if not isinstance(data, list):
                 return
-            self._saved_turns = data[-24:]
+            self._saved_turns = data[-40:]
             for item in self._saved_turns:
                 role = item.get("role", "")
                 text = item.get("text", "")
@@ -315,21 +315,22 @@ class NyxAgent:
         except Exception:
             self._saved_turns = []
 
-    def _save_turn(self, user_text: str, reply_text: str):
-        if not self.cfg.get("learn_from_chats", True):
-            return
-        if user_text:
-            self._saved_turns.append({"role": "user", "text": user_text})
-        if reply_text:
-            self._saved_turns.append({"role": "assistant", "text": reply_text})
-        self._saved_turns = self._saved_turns[-24:]
+    def save_history_now(self):
         try:
             HISTORY_PATH.write_text(
-                json.dumps(self._saved_turns, indent=2, ensure_ascii=False),
+                json.dumps(self._saved_turns[-40:], indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
         except Exception:
             pass
+
+    def _save_turn(self, user_text: str, reply_text: str):
+        if user_text:
+            self._saved_turns.append({"role": "user", "text": user_text})
+        if reply_text:
+            self._saved_turns.append({"role": "assistant", "text": reply_text})
+        self._saved_turns = self._saved_turns[-40:]
+        self.save_history_now()
 
     def get_saved_turns(self) -> list[dict[str, str]]:
         return list(self._saved_turns)
@@ -730,7 +731,13 @@ class NyxAgent:
             return f"Error: {err_s[:240]}"
 
         if reply != "(Stopped by user.)":
-            self._save_turn(user_text or "🎤 Voice instruction", reply)
+            if user_text:
+                label = user_text
+            elif file_paths:
+                label = "📎 " + ", ".join(Path(p).name for p in file_paths)
+            else:
+                label = "🎤 Voice instruction"
+            self._save_turn(label, reply)
         return reply
 
     def _chat_gemini(

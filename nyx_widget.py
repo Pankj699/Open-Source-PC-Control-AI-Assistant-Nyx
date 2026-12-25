@@ -612,6 +612,7 @@ class NyxController(QObject):
         self._register_hotkeys()
 
     def quit_app(self):
+        self.agent.save_history_now()
         self._clear_hotkeys()
         self.wake_listener.stop()
         self.wake_listener.wait(1000)
