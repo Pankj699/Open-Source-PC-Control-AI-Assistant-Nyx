@@ -227,26 +227,8 @@ def draw_spidyy(
                 p.drawEllipse(QPointF(0, 0), 33 * k * ring_r, 44 * k * ring_r)
         p.restore()
 
-    # --- Gentle falling winter snow / web-fluff particles around Spidyy ---
-    b_ph = getattr(pose, "breath", 0.0)
-    p.save()
-    p.setPen(Qt.PenStyle.NoPen)
-    for i in range(18):
-        speed = 0.28 + (i % 5) * 0.07
-        prog = ((b_ph * speed + i * 0.19) % 1.0)
-        fx = bx + (math.sin(i * 2.3 + b_ph * 0.6) * 48.0 + ((i * 29) % 90 - 45) * 0.55) * k
-        fy = by - 118.0 * k + prog * 124.0 * k
-        fade = math.sin(prog * math.pi)
-        alpha = int((225 if sleep_k > 0.3 else 195) * fade)
-        r = (1.6 + (i % 3) * 0.8) * k
-        # Subtle slate rim so snowflakes are clearly visible even on pure white backgrounds
-        p.setBrush(QColor(51, 65, 85, int(alpha * 0.55)))
-        p.drawEllipse(QPointF(fx, fy), r + 0.9 * k, r + 0.9 * k)
-        p.setBrush(QColor(224, 242, 254, alpha))
-        p.drawEllipse(QPointF(fx, fy), r, r)
-    p.restore()
-
     # Floating 'z Z' sleep glyphs when napping
+    b_ph = getattr(pose, "breath", 0.0)
     if sleep_k > 0.45:
         p.save()
         f = p.font()

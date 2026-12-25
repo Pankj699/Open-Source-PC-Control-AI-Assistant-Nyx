@@ -278,10 +278,13 @@ class NyxController(QObject):
         self._focus_timer = QTimer(self)
         self._focus_timer.timeout.connect(self._tick_focus)
 
-        # Auto-nap after 60s of inactivity
+        # Auto-nap after 60s of inactivity + sync snow suppression with HUD visibility
         self._nap_timer = QTimer(self)
         self._nap_timer.setSingleShot(True)
         self._nap_timer.timeout.connect(self._go_to_nap)
+        self._snow_sync_timer = QTimer(self)
+        self._snow_sync_timer.timeout.connect(self._sync_snow_state)
+        self._snow_sync_timer.start(200)
         self._touch_activity()
 
         # Offline Vosk wake-word listener
@@ -322,6 +325,10 @@ class NyxController(QObject):
 
     def _test_provider(self, provider: str, key: str, model: str = "") -> tuple[bool, str]:
         return test_provider_connection(provider, key, model)
+
+    def _sync_snow_state(self):
+        busy = bool(self.worker and self.worker.isRunning())
+        self.cat.snow_suppressed = bool(self.hud.is_open() or busy or self._is_recording)
 
     def _touch_activity(self):
         if getattr(self.cat, "state", "idle") == "sleeping":

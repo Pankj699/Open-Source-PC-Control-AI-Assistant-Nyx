@@ -77,6 +77,18 @@ class CatWidget(QWidget):
 
         self.state = "idle"
         self.avatar = "spidyy"
+        self.snow_suppressed = False
+        self._snow_alpha = 0.0
+        self._snow_puffs = [
+            # Head crown snow puffs
+            [-18, -104, 7.0, 0.0], [-9, -107, 8.5, 0.0], [0, -108, 9.0, 0.0],
+            [9, -107, 8.5, 0.0], [18, -104, 7.0, 0.0], [-25, -97, 6.5, 0.0],
+            [25, -97, 6.5, 0.0], [-14, -99, 6.5, 0.0], [14, -99, 6.5, 0.0],
+            # Shoulders & arms
+            [-23, -43, 6.0, 0.0], [-15, -46, 6.5, 0.0], [15, -46, 6.5, 0.0], [23, -43, 6.0, 0.0],
+            # Boots / paws
+            [-14, -6, 5.5, 0.0], [-8, -5, 5.0, 0.0], [8, -5, 5.0, 0.0], [14, -6, 5.5, 0.0],
+        ]
         self.t = 0.0
         self.rest_dir = random.choice((-1, 1))
 
@@ -437,6 +449,7 @@ class CatWidget(QWidget):
         self._scan_fade = max(0.0, min(1.0, self._scan_fade + (dt * 3 if self.scanning else -dt * 2)))
         self._pace()
         self._particles(dt)
+        self._step_winter_snow(dt)
         if self.away and self.sp["alpha"].value < 0.03 and self.isVisible():
             self.hide()                      # fully faded: get out of the way
         speed = {"thinking": 5.0, "happy": 7.0, "sleeping": 1.0,
@@ -1483,6 +1496,72 @@ class CatWidget(QWidget):
         self._paint_scan(p, top)
         self._paint_sparks(p)
         self._paint_notes(p)
+        self._paint_winter_snow(p)
+
+    def _step_winter_snow(self, dt: float) -> None:
+        should_snow = (
+            not self.snow_suppressed
+            and self.state in ("idle", "sleeping")
+            and self.mode == "rest"
+        )
+        if should_snow:
+            self._snow_alpha = min(1.0, self._snow_alpha + dt * 1.1)
+        else:
+            self._snow_alpha = max(0.0, self._snow_alpha - dt * 2.4)
+
+        hp = self._hover_pos
+        brush_r = 24.0 * self.k
+        for puff in self._snow_puffs:
+            dx, dy, _r, cov = puff
+            px = self.base.x() + dx * self.k
+            py = self.base.y() + dy * self.k
+            if hp is not None and math.hypot(hp.x() - px, hp.y() - py) <= brush_r:
+                # Hovering cursor uncovers snow on that part
+                puff[3] = max(0.0, cov - dt * 6.0)
+            elif should_snow:
+                rate = 0.32 if self.state == "sleeping" else 0.18
+                puff[3] = min(1.0, cov + dt * rate)
+            else:
+                puff[3] = max(0.0, cov - dt * 2.4)
+
+    def _paint_winter_snow(self, p: QPainter) -> None:
+        if self._snow_alpha <= 0.01:
+            return
+        p.save()
+        p.setPen(Qt.PenStyle.NoPen)
+
+        # Accumulated snow puffs on Spidyy/Nyx (uncovered wherever cursor hovers)
+        for dx, dy, r_base, cov in self._snow_puffs:
+            eff = cov * self._snow_alpha
+            if eff <= 0.04:
+                continue
+            sx = self.base.x() + dx * self.k
+            sy = self.base.y() + dy * self.k
+            rad = r_base * self.k * (0.55 + 0.45 * eff)
+            a = int(215 * eff)
+            p.setBrush(QColor(51, 65, 85, int(a * 0.42)))
+            p.drawEllipse(QPointF(sx, sy), rad + 0.9 * self.k, rad * 0.72 + 0.9 * self.k)
+            p.setBrush(QColor(240, 249, 255, a))
+            p.drawEllipse(QPointF(sx, sy), rad, rad * 0.68)
+
+        # Gentle falling winter snowflakes
+        ph = self._breath_ph
+        for i in range(18):
+            speed = 0.24 + (i % 5) * 0.06
+            prog = (ph * speed + i * 0.19) % 1.0
+            fx = self.base.x() + (math.sin(i * 2.3 + ph * 0.55) * 48.0 + ((i * 29) % 90 - 45) * 0.55) * self.k
+            fy = self.base.y() - 122.0 * self.k + prog * 126.0 * self.k
+            fade = math.sin(prog * math.pi)
+            a = int(205 * fade * self._snow_alpha)
+            if a <= 3:
+                continue
+            r = (1.5 + (i % 3) * 0.75) * self.k
+            p.setBrush(QColor(51, 65, 85, int(a * 0.5)))
+            p.drawEllipse(QPointF(fx, fy), r + 0.8 * self.k, r + 0.8 * self.k)
+            p.setBrush(QColor(224, 242, 254, a))
+            p.drawEllipse(QPointF(fx, fy), r, r)
+
+        p.restore()
 
     def _paint_portal(self, p: QPainter) -> None:
         T = 0.42
