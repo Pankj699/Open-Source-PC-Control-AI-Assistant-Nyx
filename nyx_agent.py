@@ -707,9 +707,11 @@ class NyxAgent:
                     continue
                 break
 
-        if last_err is not None:
+        if last_err is not None and not (cancel_check and cancel_check()):
             # Try backup configured providers if primary failed
             for alt in ("groq", "openrouter", "gemini", "ollama"):
+                if cancel_check and cancel_check():
+                    return "(Stopped by user.)"
                 if alt == self.provider:
                     continue
                 if alt != "ollama" and not get_provider_key(alt, self.cfg):
@@ -718,6 +720,8 @@ class NyxAgent:
                     reply = self._run_provider_once(
                         alt, user_text, cancel_check, audio_bytes, file_paths
                     )
+                    if reply == "(Stopped by user.)":
+                        return reply
                     reply = f"[{PROVIDERS[alt]['label']} backup] {reply}"
                     last_err = None
                     break
