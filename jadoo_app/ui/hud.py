@@ -519,6 +519,7 @@ class ChatPage(QWidget):
     submitted = Signal(str)
     stop_clicked = Signal()
     mic_clicked = Signal()
+    history_clicked = Signal()
     clear_clicked = Signal()
     close_clicked = Signal()
     attach_clicked = Signal()
@@ -536,6 +537,10 @@ class ChatPage(QWidget):
         name = QLabel(cat_name)
         name.setFont(theme.sans(10.5, bold=True))
         self.name_lbl = name
+        hist = IconButton("history", 26)
+        hist.setToolTip("Old chats")
+        hist.clicked.connect(self.history_clicked)
+        self.history_btn = hist
         new = IconButton("refresh", 26)
         new.setToolTip("New conversation")
         new.clicked.connect(self.clear_clicked)
@@ -547,6 +552,7 @@ class ChatPage(QWidget):
         head.addWidget(self.orb)
         head.addWidget(name)
         head.addStretch()
+        head.addWidget(hist)
         head.addWidget(new)
         head.addWidget(close)
 
@@ -1976,6 +1982,7 @@ class Hud(QWidget):
     submitted = Signal(str)
     stop_clicked = Signal()
     mic_clicked = Signal()
+    history_clicked = Signal()
     clear_clicked = Signal()
     settings_saved = Signal()
     confirm_answered = Signal(bool)
@@ -2028,6 +2035,7 @@ class Hud(QWidget):
         self.chat.attach_clicked.connect(self.attach_clicked)
         self.chat.files_pasted.connect(self.files_pasted)
         self.chat.submitted_files.connect(self.submitted_files)
+        self.chat.history_clicked.connect(self.history_clicked)
         self.chat.clear_clicked.connect(self.clear_clicked)
         self.chat.close_clicked.connect(self.close_panel)
         self.settings.back.connect(lambda: self.open("chat"))

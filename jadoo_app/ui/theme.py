@@ -186,6 +186,10 @@ def icon(p: QPainter, kind: str, c: QPointF, s: float, color: QColor) -> None:
         p.setBrush(p.pen().color())
         p.setPen(Qt.NoPen)
         p.drawRoundedRect(QRectF(x - h * 0.45, y - h * 0.45, h * 0.9, h * 0.9), h * 0.16, h * 0.16)
+    elif kind == "history":
+        p.drawEllipse(QPointF(x, y), h * 0.72, h * 0.72)
+        p.drawLine(QPointF(x, y - h * 0.4), QPointF(x, y + h * 0.05))
+        p.drawLine(QPointF(x, y + h * 0.05), QPointF(x + h * 0.35, y + h * 0.25))
     p.restore()
 
 

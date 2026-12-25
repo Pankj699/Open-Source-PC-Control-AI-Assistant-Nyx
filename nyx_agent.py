@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -23,6 +24,7 @@ import windows_gui_mcp as gui
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "nyx_config.json"
 HISTORY_PATH = APP_DIR / "nyx_history.json"
+SESSIONS_PATH = APP_DIR / "nyx_sessions.json"
 
 PROVIDERS = {
     "gemini": {
@@ -286,39 +288,97 @@ class NyxAgent:
         self.gemini_history: list[types.Content] = []
         self.oai_history: list[dict[str, Any]] = []
         self._sw_tools_cache: list[dict[str, Any]] | None = None
+        self._sessions_data: dict[str, Any] = {"active_id": "", "sessions": []}
         self._saved_turns: list[dict[str, str]] = []
         self._load_history()
 
+    def _sync_histories_from_turns(self):
+        self.gemini_history.clear()
+        self.oai_history.clear()
+        for item in self._saved_turns:
+            role = item.get("role", "")
+            text = item.get("text", "")
+            if not text:
+                continue
+            if role == "user":
+                self.gemini_history.append(
+                    types.Content(role="user", parts=[types.Part.from_text(text=text)])
+                )
+                self.oai_history.append({"role": "user", "content": text})
+            elif role == "assistant":
+                self.gemini_history.append(
+                    types.Content(role="model", parts=[types.Part.from_text(text=text)])
+                )
+                self.oai_history.append({"role": "assistant", "content": text})
+
     def _load_history(self):
-        if not HISTORY_PATH.exists():
-            return
-        try:
-            data = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
-            if not isinstance(data, list):
-                return
-            self._saved_turns = data[-40:]
-            for item in self._saved_turns:
-                role = item.get("role", "")
-                text = item.get("text", "")
-                if not text:
-                    continue
-                if role == "user":
-                    self.gemini_history.append(
-                        types.Content(role="user", parts=[types.Part.from_text(text=text)])
-                    )
-                    self.oai_history.append({"role": "user", "content": text})
-                elif role == "assistant":
-                    self.gemini_history.append(
-                        types.Content(role="model", parts=[types.Part.from_text(text=text)])
-                    )
-                    self.oai_history.append({"role": "assistant", "content": text})
-        except Exception:
-            self._saved_turns = []
+        if SESSIONS_PATH.exists():
+            try:
+                data = json.loads(SESSIONS_PATH.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("sessions"), list):
+                    self._sessions_data = data
+            except Exception:
+                pass
+        elif HISTORY_PATH.exists():
+            # Migrate legacy single-chat history into first session
+            try:
+                old = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+                if isinstance(old, list) and old:
+                    sid = uuid.uuid4().hex[:8]
+                    first_u = next((m.get("text", "") for m in old if m.get("role") == "user"), "Previous chat")
+                    self._sessions_data = {
+                        "active_id": sid,
+                        "sessions": [{
+                            "id": sid,
+                            "title": first_u[:40] or "Previous chat",
+                            "updated_at": time.time(),
+                            "turns": old[-40:],
+                        }],
+                    }
+                    self.save_history_now()
+            except Exception:
+                pass
+
+        sessions = self._sessions_data.get("sessions", [])
+        if not sessions:
+            sid = uuid.uuid4().hex[:8]
+            self._sessions_data = {
+                "active_id": sid,
+                "sessions": [{"id": sid, "title": "New chat", "updated_at": time.time(), "turns": []}],
+            }
+        active_id = self._sessions_data.get("active_id")
+        cur = next((s for s in sessions if s.get("id") == active_id), sessions[0])
+        self._sessions_data["active_id"] = cur["id"]
+        self._saved_turns = list(cur.get("turns", []))[-40:]
+        self._sync_histories_from_turns()
+
+    def _active_session(self) -> dict[str, Any]:
+        sid = self._sessions_data.get("active_id")
+        for s in self._sessions_data.get("sessions", []):
+            if s.get("id") == sid:
+                return s
+        s = {"id": uuid.uuid4().hex[:8], "title": "New chat", "updated_at": time.time(), "turns": []}
+        self._sessions_data.setdefault("sessions", []).insert(0, s)
+        self._sessions_data["active_id"] = s["id"]
+        return s
 
     def save_history_now(self):
         try:
-            HISTORY_PATH.write_text(
-                json.dumps(self._saved_turns[-40:], indent=2, ensure_ascii=False),
+            cur = self._active_session()
+            cur["turns"] = self._saved_turns[-40:]
+            cur["updated_at"] = time.time()
+            first_u = next((m.get("text", "") for m in cur["turns"] if m.get("role") == "user"), "")
+            if first_u:
+                cur["title"] = first_u.replace("\n", " ")[:42]
+            # Keep up to 25 most recent non-empty sessions + active
+            kept = [
+                s for s in self._sessions_data.get("sessions", [])
+                if s.get("id") == cur["id"] or s.get("turns")
+            ]
+            kept.sort(key=lambda s: s.get("updated_at", 0), reverse=True)
+            self._sessions_data["sessions"] = kept[:25]
+            SESSIONS_PATH.write_text(
+                json.dumps(self._sessions_data, indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
         except Exception:
@@ -333,6 +393,32 @@ class NyxAgent:
         self.save_history_now()
 
     def get_saved_turns(self) -> list[dict[str, str]]:
+        return list(self._saved_turns)
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        active_id = self._sessions_data.get("active_id")
+        out = []
+        for s in sorted(self._sessions_data.get("sessions", []), key=lambda x: x.get("updated_at", 0), reverse=True):
+            turns = s.get("turns") or []
+            if not turns and s.get("id") != active_id:
+                continue
+            out.append({
+                "id": s["id"],
+                "title": s.get("title") or "New chat",
+                "count": len(turns),
+                "active": s["id"] == active_id,
+            })
+        return out
+
+    def switch_session(self, session_id: str) -> list[dict[str, str]]:
+        self.save_history_now()
+        for s in self._sessions_data.get("sessions", []):
+            if s.get("id") == session_id:
+                self._sessions_data["active_id"] = session_id
+                self._saved_turns = list(s.get("turns", []))[-40:]
+                self._sync_histories_from_turns()
+                self.save_history_now()
+                return list(self._saved_turns)
         return list(self._saved_turns)
 
     def _resolve_model(self) -> str:
@@ -369,14 +455,24 @@ class NyxAgent:
                 pass
 
     def reset(self):
+        """Archive current session (if non-empty) and start a fresh chat session."""
+        if self._saved_turns:
+            self.save_history_now()
+        else:
+            # Remove empty current session before creating a fresh one
+            sid = self._sessions_data.get("active_id")
+            self._sessions_data["sessions"] = [
+                s for s in self._sessions_data.get("sessions", []) if s.get("id") != sid
+            ]
+        new_sid = uuid.uuid4().hex[:8]
+        self._sessions_data.setdefault("sessions", []).insert(
+            0, {"id": new_sid, "title": "New chat", "updated_at": time.time(), "turns": []}
+        )
+        self._sessions_data["active_id"] = new_sid
+        self._saved_turns.clear()
         self.gemini_history.clear()
         self.oai_history.clear()
-        self._saved_turns.clear()
-        if HISTORY_PATH.exists():
-            try:
-                HISTORY_PATH.unlink()
-            except OSError:
-                pass
+        self.save_history_now()
 
     def _ask_confirm(self, title: str, details: str) -> bool:
         if self.confirm_fn is None:

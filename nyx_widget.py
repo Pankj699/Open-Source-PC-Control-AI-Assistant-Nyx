@@ -10,9 +10,9 @@ from pathlib import Path
 
 import sounddevice as sd
 import keyboard
-from PySide6.QtCore import QObject, QThread, QTimer, Signal
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QFileDialog
+from PySide6.QtCore import QObject, QPoint, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QIcon
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenu
 
 IS_WIN = sys.platform == "win32"
 if IS_WIN:
@@ -260,6 +260,7 @@ class NyxController(QObject):
         self.hud.dropped.connect(self.handle_files_added)
         self.hud.stop_clicked.connect(self.handle_stop)
         self.hud.mic_clicked.connect(self.toggle_talk)
+        self.hud.history_clicked.connect(self.show_history_menu)
         self.hud.clear_clicked.connect(self.reset_session)
         self.hud.settings_saved.connect(self._on_settings_saved)
         self.hud.confirm_answered.connect(self._on_confirm_answered)
@@ -395,12 +396,66 @@ class NyxController(QObject):
             _play_chime(1046, 250)
             self.hud.say("Focus session complete! Time for a break.", seconds=6.0)
 
+    def _render_turns(self, turns: list[dict[str, str]]):
+        self.hud.chat.clear()
+        self.hud.chat.input._history.clear()
+        self.hud.chat.input._hist_idx = 0
+        if turns:
+            for item in turns:
+                who = "you" if item.get("role") == "user" else "cat"
+                txt = item.get("text", "")
+                self.hud.chat.add(who, txt, animate=False)
+                if who == "you" and txt and not txt.startswith("🎤"):
+                    self.hud.chat.input.record_history(txt)
+        else:
+            self.hud.chat.add(
+                "cat",
+                "Started a fresh chat! Ask me to open a folder/URL, check ADB, or use Superworks.",
+                animate=False,
+            )
+
+    def show_history_menu(self):
+        if self.worker and self.worker.isRunning():
+            return
+        sessions = self.agent.list_sessions()
+        menu = QMenu(self.hud)
+        menu.setStyleSheet(
+            """
+            QMenu {
+                background-color: #16181d; color: #e9e9ec;
+                border: 1px solid #2b2e35; border-radius: 10px; padding: 6px;
+            }
+            QMenu::item { padding: 6px 14px; border-radius: 6px; }
+            QMenu::item:selected { background-color: #252830; color: #ffffff; }
+            """
+        )
+        new_act = QAction("＋  New Chat", menu)
+        new_act.triggered.connect(self.reset_session)
+        menu.addAction(new_act)
+        if sessions:
+            menu.addSeparator()
+        for s in sessions[:12]:
+            prefix = "● " if s["active"] else "   "
+            label = f"{prefix}{s['title']} ({s['count']})"
+            act = QAction(label, menu)
+            act.triggered.connect(lambda _=False, sid=s["id"]: self._switch_to_session(sid))
+            menu.addAction(act)
+
+        btn = self.hud.chat.history_btn
+        pos = btn.mapToGlobal(QPoint(0, btn.height() + 4))
+        menu.exec(pos)
+
+    def _switch_to_session(self, session_id: str):
+        turns = self.agent.switch_session(session_id)
+        self._render_turns(turns)
+        self._focus_chat_input()
+
     def reset_session(self):
         if self.worker and self.worker.isRunning():
             return
         self.agent.reset()
-        self.hud.chat.clear()
-        self.hud.chat.add("cat", "Started a fresh session. What would you like to do?", animate=False)
+        self._render_turns([])
+        self._focus_chat_input()
 
     def handle_send(self, prompt: str):
         if self.worker and self.worker.isRunning():
