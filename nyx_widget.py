@@ -461,6 +461,8 @@ class NyxController(QObject):
             self.worker.resolve_confirm(approved)
 
     def _on_reply(self, ok: bool, text: str):
+        if self.sender() is not self.worker:
+            return
         self.cat.set_state("talking" if (self.settings.speak and self._last_was_voice) else "idle")
         self.hud.set_busy(False)
         self.hud.chat.set_status("idle")

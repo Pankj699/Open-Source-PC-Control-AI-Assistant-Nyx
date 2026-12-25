@@ -94,7 +94,8 @@ CRITICAL RULES:
 Available tools:
 - PC Control:
   * `find_and_open(name, kind="folder")`: Search this PC (Desktop, Documents, Downloads, Home/Projects, drives) for a folder or file by name (even with typos) and open it in the file manager. ALWAYS use this when the user asks to open a folder or file by name!
-  * `run_shell(command)`: {SHELL_HINT}, `adb` commands, scripts.
+  * `run_shell(command)`: {SHELL_HINT}, short `adb` commands (`adb devices`, `adb pull`, `adb shell pm clear`), scripts.
+  * `run_background(command)`: Start long-running/blocking commands detached in the background (ALWAYS use this for `adb shell screenrecord`, `scrcpy`, servers, etc., so chat never hangs!).
   * `open_app_or_url(target)`: Launch apps by exact exe/command, or open URLs.
   * Desktop GUI (ONLY use when the user asks to interact with a screen/UI): `list_windows`, `focus_window`, `find_elements`, `click_element`, `take_screenshot`, `click`, `type_text`, `press_hotkey`, `scroll`.
 - Superworks MCP (`superworks_list_tools(query)` and `superworks_call(tool_name, arguments_json)`):
@@ -405,22 +406,54 @@ class NyxAgent:
                 if IS_WIN
                 else ["bash", "-lc", command]
             )
-            proc = subprocess.run(
-                shell_cmd,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
-                timeout=60,
-                creationflags=flags,
-            )
+            try:
+                proc = subprocess.run(
+                    shell_cmd,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=env,
+                    timeout=45,
+                    creationflags=flags,
+                )
+            except subprocess.TimeoutExpired:
+                return "Command timed out after 45s. For long-running commands like screenrecord or scrcpy, use run_background(command) instead."
             out = (proc.stdout or "").strip()
             err = (proc.stderr or "").strip()
             if proc.returncode == 0:
                 return out or "(Command succeeded with no output)"
             return f"Exit {proc.returncode}: {err or out}"
+
+        def run_background(command: str) -> str:
+            """Start a long-running command detached in the background (use for adb shell screenrecord, scrcpy, servers, etc.)."""
+            if DESTRUCTIVE_SHELL_RE.search(command):
+                if not self._ask_confirm("Confirm Background Command", command):
+                    return "Action cancelled by user."
+            env = os.environ.copy()
+            if IS_WIN and r"C:\platform-tools" not in env.get("PATH", ""):
+                env["PATH"] = env.get("PATH", "") + r";C:\platform-tools"
+            if IS_WIN:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+                proc = subprocess.Popen(
+                    ["powershell", "-NoProfile", "-Command", command],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env=env,
+                    creationflags=flags,
+                )
+            else:
+                proc = subprocess.Popen(
+                    ["bash", "-lc", command],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env=env,
+                    start_new_session=True,
+                )
+            return f"Started in background (PID {proc.pid}): {command}"
 
         def superworks_list_tools(query: str = "") -> str:
             """Search available Superworks MCP tools by keyword (e.g. 'chat', 'dm', 'clock', 'employee', 'leave') and return their names and input schemas."""
@@ -606,6 +639,7 @@ class NyxAgent:
         return [
             find_and_open,
             run_shell,
+            run_background,
             superworks_list_tools,
             superworks_call,
             read_self_file,
