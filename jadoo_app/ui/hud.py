@@ -838,6 +838,19 @@ class ChatPage(QWidget):
                 if paths:
                     self.files_pasted.emit(paths)
                     return True
+            if mime is not None and mime.hasImage():
+                import tempfile
+                import time as _t
+
+                img = QGuiApplication.clipboard().image()
+                if not img.isNull():
+                    tmp_p = (
+                        tempfile.gettempdir().replace("\\", "/")
+                        + f"/nyx_clip_{int(_t.time() * 1000)}.png"
+                    )
+                    if img.save(tmp_p, "PNG"):
+                        self.files_pasted.emit([tmp_p])
+                        return True
         return super().eventFilter(obj, event)
 
 

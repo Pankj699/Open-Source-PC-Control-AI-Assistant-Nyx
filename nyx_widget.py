@@ -12,7 +12,7 @@ import sounddevice as sd
 import keyboard
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 IS_WIN = sys.platform == "win32"
 if IS_WIN:
@@ -96,11 +96,18 @@ class AgentWorker(QThread):
     confirm_requested = Signal(str)
     status_changed = Signal(str)
 
-    def __init__(self, agent: NyxAgent, prompt: str = "", audio_bytes: bytes | None = None):
+    def __init__(
+        self,
+        agent: NyxAgent,
+        prompt: str = "",
+        audio_bytes: bytes | None = None,
+        file_paths: list[str] | None = None,
+    ):
         super().__init__()
         self.agent = agent
         self.prompt = prompt
         self.audio_bytes = audio_bytes
+        self.file_paths = file_paths
         self._confirm_event = threading.Event()
         self._confirm_result = False
         self.cancel_event = threading.Event()
@@ -129,6 +136,7 @@ class AgentWorker(QThread):
                 self.prompt,
                 cancel_check=self.cancel_event.is_set,
                 audio_bytes=self.audio_bytes,
+                file_paths=self.file_paths,
             )
             self.finished_signal.emit(True, reply)
         except Exception as exc:
@@ -246,6 +254,10 @@ class NyxController(QObject):
 
         # Wire Jadoo Hud signals -> NyxAgent
         self.hud.submitted.connect(self.handle_send)
+        self.hud.submitted_files.connect(self.handle_send_files)
+        self.hud.attach_clicked.connect(self.handle_attach)
+        self.hud.files_pasted.connect(self.handle_files_added)
+        self.hud.dropped.connect(self.handle_files_added)
         self.hud.stop_clicked.connect(self.handle_stop)
         self.hud.mic_clicked.connect(self.toggle_talk)
         self.hud.clear_clicked.connect(self.reset_session)
@@ -398,6 +410,36 @@ class NyxController(QObject):
         self.hud.chat.add("you", prompt)
         self._start_worker(prompt=prompt)
 
+    def handle_attach(self):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self.hud,
+            "Attach files",
+            "",
+            "All Files (*.*)",
+        )
+        if paths:
+            self.hud.chat.add_attachments(paths)
+            self._focus_chat_input()
+
+    def handle_files_added(self, paths: list):
+        valid = [p for p in paths if p and Path(p).exists()]
+        if not valid:
+            return
+        if not self.hud.is_open():
+            self.hud.open("chat")
+        self.hud.chat.add_attachments(valid)
+        self._focus_chat_input()
+
+    def handle_send_files(self, prompt: str, paths: list):
+        if self.worker and self.worker.isRunning():
+            return
+        self._touch_activity()
+        self._last_was_voice = False
+        names = ", ".join(Path(p).name for p in paths)
+        display = f"{prompt}\n📎 {names}" if prompt else f"📎 {names}"
+        self.hud.chat.add("you", display)
+        self._start_worker(prompt=prompt, file_paths=paths)
+
     def toggle_talk(self):
         if self.worker and self.worker.isRunning():
             return
@@ -448,12 +490,19 @@ class NyxController(QObject):
             self.hud.chat.add("you", "🎤 Voice instruction")
             self._start_worker(audio_bytes=buf.getvalue())
 
-    def _start_worker(self, prompt: str = "", audio_bytes: bytes | None = None):
+    def _start_worker(
+        self,
+        prompt: str = "",
+        audio_bytes: bytes | None = None,
+        file_paths: list[str] | None = None,
+    ):
         self.cat.set_state("thinking")
         self.hud.set_busy(True)
         self.hud.chat.set_status("thinking")
 
-        self.worker = AgentWorker(self.agent, prompt=prompt, audio_bytes=audio_bytes)
+        self.worker = AgentWorker(
+            self.agent, prompt=prompt, audio_bytes=audio_bytes, file_paths=file_paths
+        )
         self.worker.status_changed.connect(self._on_status_changed)
         self.worker.confirm_requested.connect(self._on_confirm_requested)
         self.worker.finished_signal.connect(self._on_reply)

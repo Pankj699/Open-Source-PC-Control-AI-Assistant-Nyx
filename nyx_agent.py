@@ -662,6 +662,7 @@ class NyxAgent:
         user_text: str,
         cancel_check: Optional[Callable[[], bool]],
         audio_bytes: Optional[bytes],
+        file_paths: Optional[list[str]] = None,
     ) -> str:
         old_p, old_m = self.provider, self.model
         try:
@@ -672,7 +673,7 @@ class NyxAgent:
             else:
                 self.model = models.get(prov) or PROVIDERS[prov]["default_model"]
             if prov == "gemini":
-                return self._chat_gemini(user_text, cancel_check, audio_bytes)
+                return self._chat_gemini(user_text, cancel_check, audio_bytes, file_paths)
             if prov == "claude":
                 return self._chat_claude(user_text, cancel_check, audio_bytes)
             return self._chat_openai_compat(user_text, cancel_check, audio_bytes)
@@ -684,6 +685,7 @@ class NyxAgent:
         user_text: str = "",
         cancel_check: Optional[Callable[[], bool]] = None,
         audio_bytes: Optional[bytes] = None,
+        file_paths: Optional[list[str]] = None,
     ) -> str:
         last_err: Exception | None = None
         reply = ""
@@ -691,7 +693,9 @@ class NyxAgent:
             if cancel_check and cancel_check():
                 return "(Stopped by user.)"
             try:
-                reply = self._run_provider_once(self.provider, user_text, cancel_check, audio_bytes)
+                reply = self._run_provider_once(
+                    self.provider, user_text, cancel_check, audio_bytes, file_paths
+                )
                 last_err = None
                 break
             except Exception as exc:
@@ -710,7 +714,9 @@ class NyxAgent:
                 if alt != "ollama" and not get_provider_key(alt, self.cfg):
                     continue
                 try:
-                    reply = self._run_provider_once(alt, user_text, cancel_check, audio_bytes)
+                    reply = self._run_provider_once(
+                        alt, user_text, cancel_check, audio_bytes, file_paths
+                    )
                     reply = f"[{PROVIDERS[alt]['label']} backup] {reply}"
                     last_err = None
                     break
@@ -732,6 +738,7 @@ class NyxAgent:
         user_text: str,
         cancel_check: Optional[Callable[[], bool]],
         audio_bytes: Optional[bytes],
+        file_paths: Optional[list[str]] = None,
     ) -> str:
         key = get_gemini_api_key(self.cfg)
         if not key:
@@ -750,7 +757,31 @@ class NyxAgent:
                 )
             )
         else:
-            parts.append(types.Part.from_text(text=user_text))
+            attach_notes = []
+            for fp in file_paths or []:
+                p = Path(fp)
+                if not p.is_file():
+                    continue
+                ext = p.suffix.lower()
+                mime_map = {
+                    ".png": "image/png",
+                    ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg",
+                    ".webp": "image/webp",
+                    ".gif": "image/gif",
+                    ".bmp": "image/bmp",
+                }
+                if ext in mime_map:
+                    parts.append(types.Part.from_bytes(data=p.read_bytes(), mime_type=mime_map[ext]))
+                    attach_notes.append(f"[Attached image: {p}]")
+                else:
+                    attach_notes.append(f"[Attached file: {p}]")
+                    if ext in {".txt", ".md", ".py", ".json", ".csv", ".log", ".yaml", ".yml"} and p.stat().st_size <= 32768:
+                        attach_notes.append(f"Content of {p.name}:\n{p.read_text(encoding='utf-8', errors='replace')}")
+            combined = user_text
+            if attach_notes:
+                combined = (user_text + "\n\n" if user_text else "Analyze or act on the attached file(s):\n\n") + "\n".join(attach_notes)
+            parts.append(types.Part.from_text(text=combined))
 
         self.gemini_history.append(types.Content(role="user", parts=parts))
 
