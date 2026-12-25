@@ -202,27 +202,29 @@ def draw_spidyy(
     if sleep_k > 0.15:
         p.save()
         p.translate(bx, by - 46 * k)
-        cocoon_alpha = int(195 * sleep_k)
-        # Translucent silk wrap over body
-        silk_g = QRadialGradient(QPointF(0, 0), 42 * k)
-        silk_g.setColorAt(0.0, QColor(248, 250, 252, int(85 * sleep_k)))
-        silk_g.setColorAt(0.75, QColor(226, 232, 240, int(130 * sleep_k)))
-        silk_g.setColorAt(1.0, QColor(203, 213, 225, 0))
+        cocoon_alpha = int(230 * sleep_k)
+        # Translucent silk wrap visible on both light and dark backgrounds
+        silk_g = QRadialGradient(QPointF(0, 0), 44 * k)
+        silk_g.setColorAt(0.0, QColor(226, 232, 240, int(95 * sleep_k)))
+        silk_g.setColorAt(0.7, QColor(148, 163, 184, int(135 * sleep_k)))
+        silk_g.setColorAt(1.0, QColor(100, 116, 139, 0))
         p.setBrush(silk_g)
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QPointF(0, 2 * k), 34 * k, 46 * k)
+        p.drawEllipse(QPointF(0, 2 * k), 35 * k, 47 * k)
 
-        # Radial web spokes + concentric silk rings wrapping Spidyy
-        silk_pen = QPen(QColor(241, 245, 249, cocoon_alpha), 1.15 * k)
-        p.setPen(silk_pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        # Top hanging web thread
-        p.drawLine(QPointF(0, -44 * k), QPointF(0, -82 * k))
-        for deg in range(0, 360, 36):
-            rad = math.radians(deg)
-            p.drawLine(QPointF(0, 0), QPointF(math.cos(rad) * 32 * k, math.sin(rad) * 44 * k))
-        for ring_r in (0.35, 0.62, 0.88):
-            p.drawEllipse(QPointF(0, 0), 32 * k * ring_r, 43 * k * ring_r)
+        # Dark-rimmed silk web spokes + concentric rings so it stands out on white screens too
+        for pen_col, pen_w in [
+            (QColor(30, 41, 59, int(170 * sleep_k)), 2.2 * k),
+            (QColor(248, 250, 252, cocoon_alpha), 1.2 * k),
+        ]:
+            p.setPen(QPen(pen_col, pen_w))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawLine(QPointF(0, -44 * k), QPointF(0, -82 * k))
+            for deg in range(0, 360, 36):
+                rad = math.radians(deg)
+                p.drawLine(QPointF(0, 0), QPointF(math.cos(rad) * 33 * k, math.sin(rad) * 45 * k))
+            for ring_r in (0.35, 0.62, 0.88):
+                p.drawEllipse(QPointF(0, 0), 33 * k * ring_r, 44 * k * ring_r)
         p.restore()
 
     # --- Gentle falling winter snow / web-fluff particles around Spidyy ---
@@ -230,15 +232,17 @@ def draw_spidyy(
     p.save()
     p.setPen(Qt.PenStyle.NoPen)
     for i in range(18):
-        # Deterministic smooth falling loop per flake
         speed = 0.28 + (i % 5) * 0.07
         prog = ((b_ph * speed + i * 0.19) % 1.0)
         fx = bx + (math.sin(i * 2.3 + b_ph * 0.6) * 48.0 + ((i * 29) % 90 - 45) * 0.55) * k
         fy = by - 118.0 * k + prog * 124.0 * k
         fade = math.sin(prog * math.pi)
-        alpha = int((190 if sleep_k > 0.3 else 155) * fade)
-        r = (1.3 + (i % 3) * 0.75) * k
-        p.setBrush(QColor(241, 245, 249, alpha))
+        alpha = int((225 if sleep_k > 0.3 else 195) * fade)
+        r = (1.6 + (i % 3) * 0.8) * k
+        # Subtle slate rim so snowflakes are clearly visible even on pure white backgrounds
+        p.setBrush(QColor(51, 65, 85, int(alpha * 0.55)))
+        p.drawEllipse(QPointF(fx, fy), r + 0.9 * k, r + 0.9 * k)
+        p.setBrush(QColor(224, 242, 254, alpha))
         p.drawEllipse(QPointF(fx, fy), r, r)
     p.restore()
 
