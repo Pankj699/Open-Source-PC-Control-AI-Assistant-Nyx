@@ -330,6 +330,20 @@ class NyxController(QObject):
         if self._menu is not None and self._menu.isVisible():
             self._menu.close()
         self.hud.toggle_chat()
+        if self.hud.is_open():
+            self._focus_chat_input()
+
+    def _focus_chat_input(self):
+        if IS_WIN:
+            try:
+                import windows_gui_mcp as gui
+
+                gui._force_focus_hwnd(int(self.hud.winId()))
+            except Exception:
+                pass
+        self.hud.raise_()
+        self.hud.activateWindow()
+        QTimer.singleShot(40, self.hud.chat.input.setFocus)
 
     def show_radial_menu(self, head):
         self._touch_activity()
