@@ -97,6 +97,7 @@ Available tools:
 - PC Control:
   * `find_and_open(name, kind="folder")`: Search this PC (Desktop, Documents, Downloads, Home/Projects, drives) for a folder or file by name (even with typos) and open it in the file manager. ALWAYS use this when the user asks to open a folder or file by name!
   * `run_shell(command)`: {SHELL_HINT}, short `adb` commands (`adb devices`, `adb pull`, `adb shell pm clear`), scripts.
+  * `adb_screenshot_and_open()`: ALWAYS use this to capture a fresh screenshot from the connected Android/ADB device and open it on the PC (uses a unique timestamped filename so it never opens an old screenshot).
   * `run_background(command)`: Start long-running/blocking commands detached in the background (ALWAYS use this for `adb shell screenrecord`, `scrcpy`, servers, etc., so chat never hangs!).
   * `open_app_or_url(target)`: Launch apps by exact exe/command, or open URLs.
   * Desktop GUI (ONLY use when the user asks to interact with a screen/UI): `list_windows`, `focus_window`, `find_elements`, `click_element`, `take_screenshot`, `click`, `type_text`, `press_hotkey`, `scroll`.
@@ -524,6 +525,44 @@ class NyxAgent:
                 return out or "(Command succeeded with no output)"
             return f"Exit {proc.returncode}: {err or out}"
 
+        def adb_screenshot_and_open() -> str:
+            """Capture a fresh screenshot from the connected Android/ADB device using a unique timestamped filename and open it on the PC."""
+            import tempfile
+
+            adb = "adb"
+            if IS_WIN and Path(r"C:\platform-tools\adb.exe").exists():
+                adb = r"C:\platform-tools\adb.exe"
+            ts = time.strftime("%Y%m%d_%H%M%S") + f"_{int((time.time() % 1) * 1000):03d}"
+            out_path = Path(tempfile.gettempdir()) / f"adb_ss_{ts}.png"
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
+
+            proc = subprocess.run(
+                [adb, "exec-out", "screencap", "-p"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=20,
+                creationflags=flags,
+            )
+            if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 1024:
+                out_path.write_bytes(proc.stdout)
+            else:
+                # Fallback via /sdcard/nyx_ss_<ts>.png
+                remote = f"/sdcard/nyx_ss_{ts}.png"
+                subprocess.run([adb, "shell", "screencap", "-p", remote], stdin=subprocess.DEVNULL, capture_output=True, timeout=20, creationflags=flags)
+                subprocess.run([adb, "pull", remote, str(out_path)], stdin=subprocess.DEVNULL, capture_output=True, timeout=20, creationflags=flags)
+                subprocess.run([adb, "shell", "rm", "-f", remote], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, creationflags=flags)
+
+            if not out_path.exists() or out_path.stat().st_size < 1024:
+                err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+                return f"Failed to capture ADB screenshot: {err or 'no device or empty image'}"
+
+            if IS_WIN:
+                os.startfile(str(out_path))
+            else:
+                opener = shutil.which("xdg-open") or "xdg-open"
+                subprocess.Popen([opener, str(out_path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return f"Captured fresh ADB screenshot and opened: {out_path}"
+
         def run_background(command: str) -> str:
             """Start a long-running command detached in the background (use for adb shell screenrecord, scrcpy, servers, etc.)."""
             if DESTRUCTIVE_SHELL_RE.search(command):
@@ -736,6 +775,7 @@ class NyxAgent:
 
         return [
             find_and_open,
+            adb_screenshot_and_open,
             run_shell,
             run_background,
             superworks_list_tools,
