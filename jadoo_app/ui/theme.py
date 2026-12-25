@@ -182,6 +182,10 @@ def icon(p: QPainter, kind: str, c: QPointF, s: float, color: QColor) -> None:
         p.drawLine(QPointF(x, y + h * 0.7), QPointF(x, y - h * 0.7))
         p.drawLine(QPointF(x - h * 0.55, y - h * 0.15), QPointF(x, y - h * 0.7))
         p.drawLine(QPointF(x + h * 0.55, y - h * 0.15), QPointF(x, y - h * 0.7))
+    elif kind == "stop":
+        p.setBrush(p.pen().color())
+        p.setPen(Qt.NoPen)
+        p.drawRoundedRect(QRectF(x - h * 0.45, y - h * 0.45, h * 0.9, h * 0.9), h * 0.16, h * 0.16)
     p.restore()
 
 

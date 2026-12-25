@@ -246,6 +246,7 @@ class NyxController(QObject):
 
         # Wire Jadoo Hud signals -> NyxAgent
         self.hud.submitted.connect(self.handle_send)
+        self.hud.stop_clicked.connect(self.handle_stop)
         self.hud.mic_clicked.connect(self.toggle_talk)
         self.hud.clear_clicked.connect(self.reset_session)
         self.hud.settings_saved.connect(self._on_settings_saved)
@@ -283,19 +284,25 @@ class NyxController(QObject):
         self.cat.move(scr.right() - self.cat.width() - 20, scr.bottom() - self.cat.height() + 4)
         self.cat.show()
 
-        self.hud.chat.add(
-            "cat",
-            "Hey! Ask me to open a folder or URL, check ADB devices, or message/clock in on Superworks.",
-            animate=False,
-        )
-        self.hud.chat.set_starters(
-            "Try asking:",
-            [
-                ("ADB devices", "Check how many adb devices are connected"),
-                ("Superworks timing", "Check my current timing on Superworks"),
-                ("Open folder", "Open Flyer QA Agents folder"),
-            ],
-        )
+        saved = self.agent.get_saved_turns()
+        if saved:
+            for item in saved:
+                who = "you" if item.get("role") == "user" else "cat"
+                self.hud.chat.add(who, item.get("text", ""), animate=False)
+        else:
+            self.hud.chat.add(
+                "cat",
+                "Hey! Ask me to open a folder or URL, check ADB devices, or message/clock in on Superworks.",
+                animate=False,
+            )
+            self.hud.chat.set_starters(
+                "Try asking:",
+                [
+                    ("ADB devices", "Check how many adb devices are connected"),
+                    ("Superworks timing", "Check my current timing on Superworks"),
+                    ("Open folder", "Open Flyer QA Agents folder"),
+                ],
+            )
 
     def _test_provider(self, provider: str, key: str, model: str = "") -> tuple[bool, str]:
         return test_provider_connection(provider, key, model)
@@ -434,6 +441,13 @@ class NyxController(QObject):
         self.worker.confirm_requested.connect(self._on_confirm_requested)
         self.worker.finished_signal.connect(self._on_reply)
         self.worker.start()
+
+    def handle_stop(self):
+        if self.worker and self.worker.isRunning():
+            self.worker.request_cancel()
+            self.cat.set_state("idle")
+            self.hud.set_busy(False)
+            self.hud.chat.set_status("idle")
 
     def _on_status_changed(self, text: str):
         # Keep CatWidget lively while running tools

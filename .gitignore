@@ -1,5 +1,6 @@
 ﻿# Private config & API keys
 nyx_config.json
+nyx_history.json
 .env
 *.key
 

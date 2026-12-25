@@ -20,6 +20,7 @@ import windows_gui_mcp as gui
 
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "nyx_config.json"
+HISTORY_PATH = APP_DIR / "nyx_history.json"
 
 PROVIDERS = {
     "gemini": {
@@ -84,8 +85,9 @@ BASE_SYSTEM_PROMPT = f"""You are Nyx, a precise, strictly obedient {OS_LABEL} PC
 
 CRITICAL RULES:
 1. DO ONLY WHAT THE USER EXPLICITLY ASKED. Never invent extra steps, never explore webpages, never click unrelated elements, and NEVER close windows/tabs/apps unless the user explicitly asks you to close them.
-2. If the user sends only a URL (e.g. `http://...` or `https://...`) with no other instruction, call `open_app_or_url` once and immediately reply that you opened it. Do NOT take screenshots or press hotkeys afterward.
-3. Always use the simplest, most direct tool for the job, and stop immediately once the requested task is done.
+2. ACT ON SHORT INSTRUCTIONS USING CONVERSATION MEMORY. When the user gives a brief or follow-up instruction (e.g., "pair it", "open that", "send it"), use prior conversation context and start executing the tool immediately instead of asking unnecessary questions.
+3. If the user sends only a URL (e.g. `http://...` or `https://...`) with no other instruction, call `open_app_or_url` once and immediately reply that you opened it. Do NOT take screenshots or press hotkeys afterward.
+4. Always use the simplest, most direct tool for the job, and stop immediately once the requested task is done.
 
 Available tools:
 - PC Control:
@@ -277,6 +279,53 @@ class NyxAgent:
         self.gemini_history: list[types.Content] = []
         self.oai_history: list[dict[str, Any]] = []
         self._sw_tools_cache: list[dict[str, Any]] | None = None
+        self._saved_turns: list[dict[str, str]] = []
+        self._load_history()
+
+    def _load_history(self):
+        if not HISTORY_PATH.exists():
+            return
+        try:
+            data = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+            if not isinstance(data, list):
+                return
+            self._saved_turns = data[-24:]
+            for item in self._saved_turns:
+                role = item.get("role", "")
+                text = item.get("text", "")
+                if not text:
+                    continue
+                if role == "user":
+                    self.gemini_history.append(
+                        types.Content(role="user", parts=[types.Part.from_text(text=text)])
+                    )
+                    self.oai_history.append({"role": "user", "content": text})
+                elif role == "assistant":
+                    self.gemini_history.append(
+                        types.Content(role="model", parts=[types.Part.from_text(text=text)])
+                    )
+                    self.oai_history.append({"role": "assistant", "content": text})
+        except Exception:
+            self._saved_turns = []
+
+    def _save_turn(self, user_text: str, reply_text: str):
+        if not self.cfg.get("learn_from_chats", True):
+            return
+        if user_text:
+            self._saved_turns.append({"role": "user", "text": user_text})
+        if reply_text:
+            self._saved_turns.append({"role": "assistant", "text": reply_text})
+        self._saved_turns = self._saved_turns[-24:]
+        try:
+            HISTORY_PATH.write_text(
+                json.dumps(self._saved_turns, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def get_saved_turns(self) -> list[dict[str, str]]:
+        return list(self._saved_turns)
 
     def _resolve_model(self) -> str:
         prov = self.cfg.get("provider", "gemini")
@@ -314,6 +363,12 @@ class NyxAgent:
     def reset(self):
         self.gemini_history.clear()
         self.oai_history.clear()
+        self._saved_turns.clear()
+        if HISTORY_PATH.exists():
+            try:
+                HISTORY_PATH.unlink()
+            except OSError:
+                pass
 
     def _ask_confirm(self, title: str, details: str) -> bool:
         if self.confirm_fn is None:
@@ -532,10 +587,14 @@ class NyxAgent:
         audio_bytes: Optional[bytes] = None,
     ) -> str:
         if self.provider == "gemini":
-            return self._chat_gemini(user_text, cancel_check, audio_bytes)
-        if self.provider == "claude":
-            return self._chat_claude(user_text, cancel_check, audio_bytes)
-        return self._chat_openai_compat(user_text, cancel_check, audio_bytes)
+            reply = self._chat_gemini(user_text, cancel_check, audio_bytes)
+        elif self.provider == "claude":
+            reply = self._chat_claude(user_text, cancel_check, audio_bytes)
+        else:
+            reply = self._chat_openai_compat(user_text, cancel_check, audio_bytes)
+        if reply != "(Stopped by user.)":
+            self._save_turn(user_text or "🎤 Voice instruction", reply)
+        return reply
 
     def _chat_gemini(
         self,

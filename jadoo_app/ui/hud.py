@@ -481,6 +481,7 @@ class Chip(QPushButton):
 
 class ChatPage(QWidget):
     submitted = Signal(str)
+    stop_clicked = Signal()
     mic_clicked = Signal()
     clear_clicked = Signal()
     close_clicked = Signal()
@@ -566,7 +567,9 @@ class ChatPage(QWidget):
         self.attach.clicked.connect(self.attach_clicked)
         self.input.installEventFilter(self)
         send = IconButton("send", 30, filled=True)
-        send.clicked.connect(self._send)
+        send.setToolTip("Send")
+        send.clicked.connect(self._on_action_btn)
+        self.send_btn = send
 
         # staged attachments: chips above the input; sent only with the
         # user's next message, never automatically
@@ -708,10 +711,19 @@ class ChatPage(QWidget):
                 out.append((w.who, w.label.text()))
         return out
 
+    def _on_action_btn(self) -> None:
+        if self.busy:
+            self.stop_clicked.emit()
+        else:
+            self._send()
+
     def set_busy(self, busy: bool) -> None:
         self.busy = busy
         self.input.setEnabled(not busy)
         self.dots_row.setVisible(busy)
+        self.send_btn.kind = "stop" if busy else "send"
+        self.send_btn.setToolTip("Stop execution" if busy else "Send")
+        self.send_btn.update()
         if not busy:
             self.input.setFocus()
 
@@ -1912,6 +1924,7 @@ CHAT_SIZES = {"small": (300, 330), "medium": (340, 400), "large": (420, 540)}
 
 class Hud(QWidget):
     submitted = Signal(str)
+    stop_clicked = Signal()
     mic_clicked = Signal()
     clear_clicked = Signal()
     settings_saved = Signal()
@@ -1960,6 +1973,7 @@ class Hud(QWidget):
         # wiring
         self.bubble.clicked.connect(lambda: self.open("chat"))
         self.chat.submitted.connect(self.submitted)
+        self.chat.stop_clicked.connect(self.stop_clicked)
         self.chat.mic_clicked.connect(self.mic_clicked)
         self.chat.attach_clicked.connect(self.attach_clicked)
         self.chat.files_pasted.connect(self.files_pasted)
