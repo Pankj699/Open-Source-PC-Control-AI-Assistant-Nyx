@@ -3,10 +3,12 @@ import difflib
 import inspect
 import json
 import os
+import py_compile
 import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -98,6 +100,10 @@ Available tools:
 - Superworks MCP (`superworks_list_tools(query)` and `superworks_call(tool_name, arguments_json)`):
   * Common tools: `superworks_hrms_get_current_timing`, `superworks_hrms_clock_in`, `superworks_hrms_clock_out`, `superworks_hrms_list_employees`, `superworks_chat_list_dms`, `superworks_chat_send_dm`, `superworks_chat_list_channels`, `superworks_chat_send_message`.
   * Always use Superworks MCP tools for Superworks tasks instead of browser clicking.
+- Self-Improvement (your own source folder is `{APP_DIR}`):
+  * `read_self_file(filename, start_line=1, end_line=120)`: Read your own source files (`nyx_agent.py`, `nyx_widget.py`, `windows_gui_mcp.py`, `jadoo_app/ui/hud.py`, etc.).
+  * `update_self_file(filename, old_text, new_text)`: Improve or fix your own code (automatically syntax-checked and requires user confirmation).
+  * Always verify exact filenames/timestamps (e.g., newest file by modified time) before copying or uploading recordings/files.
 Be concise and report only what you actually did. Never claim a folder or file was opened unless the tool returned its real path."""
 
 
@@ -561,6 +567,40 @@ class NyxAgent:
                     return "Action cancelled by user."
             return gui.press_hotkey(keys)
 
+        def read_self_file(filename: str, start_line: int = 1, end_line: int = 120) -> str:
+            """Read lines from one of Nyx's own source/config files inside the app directory."""
+            target = (APP_DIR / filename).resolve()
+            if not str(target).startswith(str(APP_DIR.resolve())) or not target.is_file():
+                return f"File not found inside app directory: {filename}"
+            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+            s = max(1, int(start_line))
+            e = min(len(lines), max(s, int(end_line)))
+            return "\n".join(f"{i}: {lines[i - 1]}" for i in range(s, e + 1))
+
+        def update_self_file(filename: str, old_text: str, new_text: str) -> str:
+            """Safely update one of Nyx's own Python/config files with user confirmation and syntax check."""
+            target = (APP_DIR / filename).resolve()
+            if not str(target).startswith(str(APP_DIR.resolve())) or not target.is_file():
+                return f"File not found inside app directory: {filename}"
+            if target.name in {"nyx_config.json", "nyx_history.json"}:
+                return "Use Settings UI to modify private config/history files."
+            content = target.read_text(encoding="utf-8")
+            if old_text not in content:
+                return f"Could not find exact old_text in {filename}."
+            preview = f"File: {filename}\nReplace:\n{old_text[:300]}\nWith:\n{new_text[:300]}"
+            if not self._ask_confirm("Confirm Self-Improvement Edit", preview):
+                return "Self-edit cancelled by user."
+            updated = content.replace(old_text, new_text, 1)
+            backup = content
+            target.write_text(updated, encoding="utf-8")
+            if target.suffix == ".py":
+                try:
+                    py_compile.compile(str(target), doraise=True)
+                except py_compile.PyCompileError as exc:
+                    target.write_text(backup, encoding="utf-8")
+                    return f"Reverted edit due to syntax error: {exc}"
+            return f"Updated {filename} successfully. Restart Nyx to apply Python code changes."
+
         self._pending_screenshot: bytes | None = None
 
         return [
@@ -568,6 +608,8 @@ class NyxAgent:
             run_shell,
             superworks_list_tools,
             superworks_call,
+            read_self_file,
+            update_self_file,
             gui.open_app_or_url,
             gui.list_windows,
             gui.focus_window,
@@ -580,18 +622,73 @@ class NyxAgent:
             gui.scroll,
         ]
 
+    def _run_provider_once(
+        self,
+        prov: str,
+        user_text: str,
+        cancel_check: Optional[Callable[[], bool]],
+        audio_bytes: Optional[bytes],
+    ) -> str:
+        old_p, old_m = self.provider, self.model
+        try:
+            self.provider = prov
+            models = self.cfg.get("models", {})
+            if prov == old_p:
+                self.model = old_m
+            else:
+                self.model = models.get(prov) or PROVIDERS[prov]["default_model"]
+            if prov == "gemini":
+                return self._chat_gemini(user_text, cancel_check, audio_bytes)
+            if prov == "claude":
+                return self._chat_claude(user_text, cancel_check, audio_bytes)
+            return self._chat_openai_compat(user_text, cancel_check, audio_bytes)
+        finally:
+            self.provider, self.model = old_p, old_m
+
     def chat(
         self,
         user_text: str = "",
         cancel_check: Optional[Callable[[], bool]] = None,
         audio_bytes: Optional[bytes] = None,
     ) -> str:
-        if self.provider == "gemini":
-            reply = self._chat_gemini(user_text, cancel_check, audio_bytes)
-        elif self.provider == "claude":
-            reply = self._chat_claude(user_text, cancel_check, audio_bytes)
-        else:
-            reply = self._chat_openai_compat(user_text, cancel_check, audio_bytes)
+        last_err: Exception | None = None
+        reply = ""
+        for attempt in range(3):
+            if cancel_check and cancel_check():
+                return "(Stopped by user.)"
+            try:
+                reply = self._run_provider_once(self.provider, user_text, cancel_check, audio_bytes)
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+                msg = str(exc).lower()
+                if any(k in msg for k in ("11001", "getaddrinfo", "timeout", "timed out", "429", "connect")):
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                break
+
+        if last_err is not None:
+            # Try backup configured providers if primary failed
+            for alt in ("groq", "openrouter", "gemini", "ollama"):
+                if alt == self.provider:
+                    continue
+                if alt != "ollama" and not get_provider_key(alt, self.cfg):
+                    continue
+                try:
+                    reply = self._run_provider_once(alt, user_text, cancel_check, audio_bytes)
+                    reply = f"[{PROVIDERS[alt]['label']} backup] {reply}"
+                    last_err = None
+                    break
+                except Exception:
+                    continue
+
+        if last_err is not None:
+            err_s = str(last_err)
+            if "11001" in err_s or "getaddrinfo" in err_s.lower():
+                return "Network/DNS error (getaddrinfo failed). Check your internet connection or switch to Ollama (offline) in Settings."
+            return f"Error: {err_s[:240]}"
+
         if reply != "(Stopped by user.)":
             self._save_turn(user_text or "🎤 Voice instruction", reply)
         return reply
