@@ -772,12 +772,17 @@ class NyxAgent:
             )
             if cancel_check and cancel_check():
                 return "(Stopped by user.)"
+            if not resp.candidates:
+                return "Gemini returned no response candidates."
             cand = resp.candidates[0]
+            if not cand.content or not cand.content.parts:
+                reason = getattr(cand, "finish_reason", "unknown")
+                return f"No response content returned (finish_reason: {reason})."
             self.gemini_history.append(cand.content)
 
-            fn_calls = [p.function_call for p in cand.content.parts if p.function_call]
+            fn_calls = [p.function_call for p in (cand.content.parts or []) if p.function_call]
             if not fn_calls:
-                text_parts = [p.text for p in cand.content.parts if p.text]
+                text_parts = [p.text for p in (cand.content.parts or []) if p.text]
                 return "\n".join(text_parts).strip() or "(Done)"
 
             response_parts = []
