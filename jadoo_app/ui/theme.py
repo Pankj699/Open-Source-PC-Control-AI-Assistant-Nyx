@@ -156,6 +156,10 @@ def icon(p: QPainter, kind: str, c: QPointF, s: float, color: QColor) -> None:
         p.drawLine(QPointF(x, y + h * 0.12), QPointF(x, y - h * 0.38))
         p.drawLine(QPointF(x, y + h * 0.12), QPointF(x + h * 0.36, y + h * 0.3))
         p.drawLine(QPointF(x - h * 0.25, y - h * 0.95), QPointF(x + h * 0.25, y - h * 0.95))
+    elif kind == "tablet":
+        p.drawRoundedRect(QRectF(x - h * 0.88, y - h * 0.65, s * 0.88, h * 1.3), h * 0.18, h * 0.18)
+        p.drawLine(QPointF(x - h * 0.48, y + h * 0.42), QPointF(x + h * 0.48, y + h * 0.42))
+        p.drawPoint(QPointF(x, y - h * 0.45))
     elif kind == "close":
         d = h * 0.55
         p.drawLine(QPointF(x - d, y - d), QPointF(x + d, y + d))

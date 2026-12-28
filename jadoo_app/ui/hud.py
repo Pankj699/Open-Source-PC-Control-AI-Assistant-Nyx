@@ -1373,7 +1373,7 @@ class SettingsPage(QWidget):
         keys = Card()
         self.hotkey_btns: dict[str, HotkeyButton] = {}
         for label, attr in (("Chat", "hotkey_chat"), ("Talk", "hotkey_voice"),
-                            ("Quick actions", "hotkey_quick")):
+                            ("Quick actions", "hotkey_quick"), ("Tablet keys", "hotkey_tablet")):
             b = HotkeyButton(getattr(self.s, attr))
             b.captured.connect(lambda c, a=attr: self._hotkey(a, c))
             b.capturing.connect(self.hotkey_capture)
@@ -2613,3 +2613,50 @@ class RadialMenu(QWidget):
             theme.paint_matte(p, path)
             p.setPen(theme.LIME)
             p.drawText(box, Qt.AlignCenter, label)
+
+
+class TabletModePill(QWidget):
+    """Floating always-on-top indicator when PC keyboard is routed to the connected tablet."""
+
+    switch_to_pc = Signal()
+
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+                         | Qt.Tool | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 8, 10, 8)
+        lay.setSpacing(10)
+        self._label = QLabel("⌨ Tablet Keyboard ON")
+        self._label.setStyleSheet(f"color: {LIME_HEX}; font-weight: 600; font-size: 12px; background: transparent;")
+        self._btn = QPushButton("Switch to PC")
+        self._btn.setCursor(Qt.PointingHandCursor)
+        self._btn.setFocusPolicy(Qt.NoFocus)
+        self._btn.setStyleSheet(
+            f"QPushButton {{ background: rgba(255,255,255,0.10); color: {TEXT_HEX}; border: 1px solid rgba(255,255,255,0.16); "
+            f"border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: rgba(255,255,255,0.18); }}"
+        )
+        self._btn.clicked.connect(self.switch_to_pc)
+        lay.addWidget(self._label)
+        lay.addWidget(self._btn)
+
+    def show_for(self, device: str, hotkey: str) -> None:
+        hk_disp = (hotkey or "ctrl+alt+t").upper().replace("+", " + ")
+        self._label.setText(f"⌨ Tablet Keyboard ON  •  {hk_disp}")
+        self.adjustSize()
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        self.move(scr.center().x() - self.width() // 2, scr.top() + 14)
+        self.show()
+        self.raise_()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(1, 1, self.width() - 2, self.height() - 2), 16, 16)
+        theme.paint_matte(p, path)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(theme.lime(0.65), 1.3))
+        p.drawPath(path)

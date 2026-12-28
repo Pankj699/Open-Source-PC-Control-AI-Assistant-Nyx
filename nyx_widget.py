@@ -23,9 +23,10 @@ else:
     win32com = None
 
 from jadoo_app.config import Settings
+from jadoo_app.tab_keyboard import TabletKeyboardBridge
 from jadoo_app.ui import fonts
 from jadoo_app.ui.cat import CatWidget
-from jadoo_app.ui.hud import Hud, RadialMenu
+from jadoo_app.ui.hud import Hud, RadialMenu, TabletModePill
 from nyx_agent import (
     PROVIDERS,
     CONFIG_PATH,
@@ -184,6 +185,8 @@ def sync_nyx_to_jadoo_settings(cfg: dict) -> Settings:
         s.hotkey_voice = cfg["hotkey_voice"]
     if cfg.get("hotkey_quick"):
         s.hotkey_quick = cfg["hotkey_quick"]
+    if cfg.get("hotkey_tablet"):
+        s.hotkey_tablet = cfg["hotkey_tablet"]
     s.mcp_url = cfg.get("superworks_mcp_url", "")
     s.mcp_key = cfg.get("superworks_api_key", "")
     s.onboarded = True
@@ -222,6 +225,7 @@ def sync_jadoo_settings_to_nyx(s: Settings) -> None:
     cfg["hotkey_chat"] = s.hotkey_chat
     cfg["hotkey_voice"] = s.hotkey_voice
     cfg["hotkey_quick"] = s.hotkey_quick
+    cfg["hotkey_tablet"] = s.hotkey_tablet
     if s.mcp_url:
         cfg["superworks_mcp_url"] = s.mcp_url
     if s.mcp_key:
@@ -249,6 +253,9 @@ class NyxController(QObject):
         self.hud = Hud(self.cat, self.settings, self.memory, self._test_provider)
         self.cat.set_hud_open(self.hud.is_open())
         self._menu: RadialMenu | None = None
+        self.tab_kb = TabletKeyboardBridge()
+        self.tab_pill = TabletModePill()
+        self.tab_pill.switch_to_pc.connect(self.toggle_tablet_keyboard)
 
         self.worker: AgentWorker | None = None
         self._last_was_voice = False
@@ -378,6 +385,7 @@ class NyxController(QObject):
         items = [
             ("chat", "CHAT", self.toggle_chat),
             ("mic", "TALK", self.toggle_talk),
+            ("tablet", "TAB KEYS", self.toggle_tablet_keyboard),
             ("timer", "FOCUS", self.toggle_focus),
             ("gear", "SETTINGS", lambda: self.hud.open("settings")),
             ("power", "QUIT", self.quit_app),
@@ -388,6 +396,40 @@ class NyxController(QObject):
         self._menu = menu
         self.cat.moved.connect(lambda: menu.follow(self.cat.head_anchor()))
         menu.popup(head)
+
+    def toggle_tablet_keyboard(self):
+        self.set_tablet_keyboard(not self.tab_kb.active)
+
+    def set_tablet_keyboard(self, enabled: bool):
+        self._touch_activity()
+        if enabled:
+            if self.tab_kb.active:
+                return
+            self.hud.close_panel()
+            self._clear_hotkeys()
+            hk = getattr(self.settings, "hotkey_tablet", "ctrl+alt+t") or "ctrl+alt+t"
+            ok, info = self.tab_kb.start(
+                hk,
+                on_toggle_requested=lambda: self._hotkey_fired.emit("tablet"),
+                adb_path=getattr(self.settings, "adb_path", ""),
+            )
+            if not ok:
+                self._register_hotkeys()
+                self.hud.say(info, seconds=4.0)
+                return
+            self.tab_pill.show_for(info, hk)
+            _play_chime(988, 100)
+            hk_disp = hk.upper().replace("+", " + ")
+            self.hud.say(f"Keyboard connected to tablet ({info}). Press {hk_disp} to switch back to PC.", seconds=4.0)
+        else:
+            if not self.tab_kb.active:
+                self.tab_pill.hide()
+                return
+            self.tab_kb.stop()
+            self.tab_pill.hide()
+            self._register_hotkeys()
+            _play_chime(660, 90)
+            self.hud.say("Keyboard switched back to PC.", seconds=2.5)
 
     def toggle_focus(self):
         if self._focus_timer.isActive():
@@ -637,6 +679,7 @@ class NyxController(QObject):
             (self.settings.hotkey_chat, "chat"),
             (self.settings.hotkey_voice, "talk"),
             (self.settings.hotkey_quick, "quick"),
+            (getattr(self.settings, "hotkey_tablet", "ctrl+alt+t"), "tablet"),
         ]
         for combo, act in pairs:
             if combo:
@@ -662,6 +705,8 @@ class NyxController(QObject):
                 self._menu.close()
             else:
                 self.show_radial_menu(self.cat.head_anchor())
+        elif action == "tablet":
+            self.toggle_tablet_keyboard()
 
     def _on_settings_saved(self):
         new_av = getattr(self.settings, "avatar", "spidyy")
@@ -682,6 +727,8 @@ class NyxController(QObject):
         self._register_hotkeys()
 
     def quit_app(self):
+        self.tab_kb.stop()
+        self.tab_pill.close()
         self.agent.save_history_now()
         self._clear_hotkeys()
         self.wake_listener.stop()
