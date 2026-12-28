@@ -23,6 +23,7 @@ import math
 import random
 import textwrap
 import threading
+import time
 
 from PySide6.QtCore import (QEasingCurve, QElapsedTimer, QEvent, QPoint, QPointF,
                             QRectF, QVariantAnimation, Qt, QTimer, Signal)
@@ -2663,10 +2664,12 @@ class TabletModePill(QWidget):
 
 
 class TabletTouchOverlay(QWidget):
-    """Translucent fullscreen capture surface mapping PC mouse -> Android tablet touch."""
+    """Translucent fullscreen capture surface mapping PC mouse -> Android tablet mouse."""
 
-    tap_requested = Signal(int, int)
-    swipe_requested = Signal(int, int, int, int, int)
+    mouse_move_requested = Signal(int, int)
+    mouse_down_requested = Signal(int, int)
+    mouse_up_requested = Signal(int, int)
+    mouse_scroll_requested = Signal(int, int, float)
     keyevent_requested = Signal(int)
 
     def __init__(self):
@@ -2675,10 +2678,10 @@ class TabletTouchOverlay(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
-        self.setCursor(Qt.CrossCursor)
+        self.setCursor(Qt.BlankCursor)
         self._tab_w = 1920
         self._tab_h = 1200
-        self._press_pos: QPoint | None = None
+        self._last_move_t = 0.0
         self._ripple_pos: QPoint | None = None
         self._ripple_alpha = 0.0
         self._ripple_timer = QTimer(self, interval=30, timeout=self._step_ripple)
@@ -2686,7 +2689,7 @@ class TabletTouchOverlay(QWidget):
     def show_for(self, tab_w: int, tab_h: int) -> None:
         self._tab_w = max(320, int(tab_w))
         self._tab_h = max(320, int(tab_h))
-        self._press_pos = None
+        self._last_move_t = 0.0
         scr = QGuiApplication.primaryScreen().geometry()
         self.setGeometry(scr)
         self.show()
@@ -2712,31 +2715,33 @@ class TabletTouchOverlay(QWidget):
             self._ripple_pos = None
         self.update()
 
+    def mouseMoveEvent(self, e) -> None:
+        now = time.monotonic()
+        if now - self._last_move_t < 0.025:
+            return
+        self._last_move_t = now
+        tx, ty = self._to_tablet(e.position().toPoint())
+        self.mouse_move_requested.emit(tx, ty)
+
     def mousePressEvent(self, e) -> None:
+        pos = e.position().toPoint()
         if e.button() == Qt.LeftButton:
-            self._press_pos = e.position().toPoint()
+            self._trigger_ripple(pos)
+            tx, ty = self._to_tablet(pos)
+            self.mouse_down_requested.emit(tx, ty)
         elif e.button() == Qt.RightButton:
-            self._trigger_ripple(e.position().toPoint())
+            self._trigger_ripple(pos)
             self.keyevent_requested.emit(4)   # KEYCODE_BACK
         elif e.button() == Qt.MiddleButton:
-            self._trigger_ripple(e.position().toPoint())
+            self._trigger_ripple(pos)
             self.keyevent_requested.emit(3)   # KEYCODE_HOME
 
     def mouseReleaseEvent(self, e) -> None:
-        if e.button() != Qt.LeftButton or self._press_pos is None:
+        if e.button() != Qt.LeftButton:
             return
-        end_pos = e.position().toPoint()
-        start_pos = self._press_pos
-        self._press_pos = None
-        self._trigger_ripple(end_pos)
-        dist = math.hypot(end_pos.x() - start_pos.x(), end_pos.y() - start_pos.y())
-        x1, y1 = self._to_tablet(start_pos)
-        if dist < 12.0:
-            self.tap_requested.emit(x1, y1)
-        else:
-            x2, y2 = self._to_tablet(end_pos)
-            dur = max(120, min(500, int(dist * 0.9)))
-            self.swipe_requested.emit(x1, y1, x2, y2, dur)
+        pos = e.position().toPoint()
+        tx, ty = self._to_tablet(pos)
+        self.mouse_up_requested.emit(tx, ty)
 
     def wheelEvent(self, e) -> None:
         dy = e.angleDelta().y()
@@ -2744,9 +2749,7 @@ class TabletTouchOverlay(QWidget):
             return
         pos = e.position().toPoint()
         tx, ty = self._to_tablet(pos)
-        step = max(120, int(self._tab_h * 0.18))
-        ty2 = max(0, min(self._tab_h - 1, ty + (step if dy > 0 else -step)))
-        self.swipe_requested.emit(tx, ty, tx, ty2, 160)
+        self.mouse_scroll_requested.emit(tx, ty, 2.0 if dy > 0 else -2.0)
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)

@@ -250,6 +250,22 @@ class TabletKeyboardBridge:
         if self._active:
             self._q.put(("keyevent", int(keycode)))
 
+    def send_mouse_move(self, x: int, y: int) -> None:
+        if self._active:
+            self._q.put(("mouse_move", (int(x), int(y))))
+
+    def send_mouse_down(self, x: int, y: int) -> None:
+        if self._active:
+            self._q.put(("mouse_down", (int(x), int(y))))
+
+    def send_mouse_up(self, x: int, y: int) -> None:
+        if self._active:
+            self._q.put(("mouse_up", (int(x), int(y))))
+
+    def send_mouse_scroll(self, x: int, y: int, vscroll: float) -> None:
+        if self._active:
+            self._q.put(("mouse_scroll", (int(x), int(y), float(vscroll))))
+
     def _on_key_event(self, event) -> bool:
         if not self._active:
             return True
@@ -339,6 +355,22 @@ class TabletKeyboardBridge:
     def send_keyevent(self, keycode: int) -> None:
         if self._active:
             self._q.put(("keyevent", int(keycode)))
+
+    def send_mouse_move(self, x: int, y: int) -> None:
+        if self._active:
+            self._q.put(("mouse_move", (int(x), int(y))))
+
+    def send_mouse_down(self, x: int, y: int) -> None:
+        if self._active:
+            self._q.put(("mouse_down", (int(x), int(y))))
+
+    def send_mouse_up(self, x: int, y: int) -> None:
+        if self._active:
+            self._q.put(("mouse_up", (int(x), int(y))))
+
+    def send_mouse_scroll(self, x: int, y: int, vscroll: float) -> None:
+        if self._active:
+            self._q.put(("mouse_scroll", (int(x), int(y), float(vscroll))))
         return False
 
     def _worker_loop(self) -> None:
@@ -353,6 +385,35 @@ class TabletKeyboardBridge:
             kind, val = item
             if kind == "keyevent":
                 self._send_cmd(f"input keyevent {int(val)}")
+            elif kind == "mouse_move":
+                # Coalesce rapid mouse moves so pointer never lags behind
+                mx, my = val  # type: ignore[misc]
+                while True:
+                    try:
+                        nxt = self._q.get_nowait()
+                    except queue.Empty:
+                        break
+                    if nxt is None:
+                        self._q.put(None)
+                        break
+                    if nxt[0] == "mouse_move":
+                        mx, my = nxt[1]  # type: ignore[misc]
+                    else:
+                        self._send_cmd(f"input mouse motionevent MOVE {int(mx)} {int(my)}")
+                        self._dispatch_item(nxt)
+                        mx = None
+                        break
+                if mx is not None:
+                    self._send_cmd(f"input mouse motionevent MOVE {int(mx)} {int(my)}")
+            elif kind == "mouse_down":
+                x, y = val  # type: ignore[misc]
+                self._send_cmd(f"input mouse motionevent DOWN {int(x)} {int(y)}")
+            elif kind == "mouse_up":
+                x, y = val  # type: ignore[misc]
+                self._send_cmd(f"input mouse motionevent UP {int(x)} {int(y)}")
+            elif kind == "mouse_scroll":
+                x, y, vs = val  # type: ignore[misc]
+                self._send_cmd(f"input mouse scroll {int(x)} {int(y)} --axis VSCROLL,{vs:.1f}")
             elif kind == "tap":
                 x, y = val  # type: ignore[misc]
                 self._send_cmd(f"input tap {int(x)} {int(y)}")
@@ -381,3 +442,25 @@ class TabletKeyboardBridge:
                         break
                 if buf:
                     self._send_cmd(f"input text {_escape_android_input_text(''.join(buf))}")
+
+    def _dispatch_item(self, item: tuple[str, object]) -> None:
+        kind, val = item
+        if kind == "keyevent":
+            self._send_cmd(f"input keyevent {int(val)}")
+        elif kind == "mouse_down":
+            x, y = val  # type: ignore[misc]
+            self._send_cmd(f"input mouse motionevent DOWN {int(x)} {int(y)}")
+        elif kind == "mouse_up":
+            x, y = val  # type: ignore[misc]
+            self._send_cmd(f"input mouse motionevent UP {int(x)} {int(y)}")
+        elif kind == "mouse_scroll":
+            x, y, vs = val  # type: ignore[misc]
+            self._send_cmd(f"input mouse scroll {int(x)} {int(y)} --axis VSCROLL,{vs:.1f}")
+        elif kind == "tap":
+            x, y = val  # type: ignore[misc]
+            self._send_cmd(f"input tap {int(x)} {int(y)}")
+        elif kind == "swipe":
+            x1, y1, x2, y2, dur = val  # type: ignore[misc]
+            self._send_cmd(f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(dur)}")
+        elif kind == "text":
+            self._send_cmd(f"input text {_escape_android_input_text(str(val))}")
