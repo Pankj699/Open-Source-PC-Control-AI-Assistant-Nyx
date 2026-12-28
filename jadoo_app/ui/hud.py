@@ -448,13 +448,15 @@ class TypingDots(QWidget):
 
 
 BUBBLE_CSS = {
-    "cat": ("QLabel { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #1d1e24, stop:1 #16171b);"
+    "cat": ("QFrame#bubble { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #1d1e24, stop:1 #16171b);"
             " border: 1px solid rgba(255,255,255,0.06); border-top-color: rgba(255,255,255,0.1);"
-            " color: %s; border-radius: 15px; border-bottom-left-radius: 5px; padding: 9px 13px; }"
+            " border-radius: 15px; border-bottom-left-radius: 5px; }"
+            "QLabel { background: transparent; border: none; color: %s; }"
             % TEXT_HEX),
-    "you": ("QLabel { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 %s, stop:1 %s);"
-            " color: #141016; border-radius: 15px; border-bottom-right-radius: 5px;"
-            " padding: 9px 13px; }" % (theme.ACC_LIGHT, theme.ACC_DARK)),
+    "you": ("QFrame#bubble { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 %s, stop:1 %s);"
+            " border-radius: 15px; border-bottom-right-radius: 5px; }"
+            "QLabel { background: transparent; border: none; color: #141016; }"
+            % (theme.ACC_LIGHT, theme.ACC_DARK)),
 }
 
 
@@ -462,7 +464,7 @@ class Message(QWidget):
     """One chat bubble. (No per-bubble opacity effect: nesting it inside the
     HUD's own fade makes Qt's painter misbehave.)"""
 
-    def __init__(self, who: str, text: str, max_width: int, full_text: str = ""):
+    def __init__(self, who: str, text: str, max_width: int, full_text: str = "", timestamp: str | None = None):
         super().__init__()
         self.who = who
         self.full = full_text or text
@@ -472,20 +474,41 @@ class Message(QWidget):
         self.label.setWordWrap(True)
         self.label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.label.setTextFormat(Qt.PlainText)
+        self.bubble = None
+        self.time_lbl = None
         if who == "system":
             self.label.setAlignment(Qt.AlignCenter)
             self.label.setFont(theme.mono(7, spacing=115))
             self.label.setStyleSheet(f"color: {FAINT_HEX}; padding: 4px;")
             lay.addWidget(self.label, 1)
         else:
+            self.bubble = QFrame()
+            self.bubble.setObjectName("bubble")
+            self.bubble.setStyleSheet(BUBBLE_CSS[who])
+            self.bubble.setMaximumWidth(max_width)
+            bl = QVBoxLayout(self.bubble)
+            bl.setContentsMargins(13, 8, 12, 6)
+            bl.setSpacing(2)
+
             self.label.setFont(theme.sans(9.8))
-            self.label.setStyleSheet(BUBBLE_CSS[who])
-            self.label.setMaximumWidth(max_width)
+            inner_max = max(120, max_width - 25)
+            self.label.setMaximumWidth(inner_max)
             fm = self.label.fontMetrics()           # size for the whole reply up front
-            self.label.setMinimumWidth(min(max_width, fm.horizontalAdvance(full_text or text) + 36))
+            self.label.setMinimumWidth(min(inner_max, max(54, fm.horizontalAdvance(full_text or text) + 10)))
+            bl.addWidget(self.label)
+
+            ts = time.strftime("%I:%M %p").lstrip("0") if timestamp is None else str(timestamp).strip()
+            self.time_lbl = QLabel(ts)
+            self.time_lbl.setAlignment(Qt.AlignRight | Qt.AlignBottom)
+            self.time_lbl.setFont(theme.sans(7.6))
+            ts_col = "rgba(20,16,22,0.58)" if who == "you" else "rgba(255,255,255,0.42)"
+            self.time_lbl.setStyleSheet(f"color: {ts_col}; background: transparent; border: none; padding-top: 1px;")
+            self.time_lbl.setVisible(bool(ts))
+            bl.addWidget(self.time_lbl)
+
             if who == "you":
                 lay.addStretch(1)
-            lay.addWidget(self.label)
+            lay.addWidget(self.bubble)
             if who == "cat":
                 lay.addStretch(1)
         self.set_text(text)
@@ -665,10 +688,10 @@ class ChatPage(QWidget):
         self.orb.mode = mode
         self.mic.set_active(mode == "listening")
 
-    def add(self, who: str, text: str, animate: bool = True) -> None:
+    def add(self, who: str, text: str, animate: bool = True, timestamp: str | None = None) -> None:
         self._finish_typing()
         self.empty.hide()
-        msg = Message(who, "" if (who == "cat" and animate) else text, self.bubble_w, text)
+        msg = Message(who, "" if (who == "cat" and animate) else text, self.bubble_w, text, timestamp=timestamp)
         gap = 3 if who == self._last_who and who != "system" else 10
         msg.setContentsMargins(0, gap, 0, 0)
         self._last_who = who
@@ -716,9 +739,12 @@ class ChatPage(QWidget):
         for i in range(self.rows.count()):
             m = self.rows.itemAt(i).widget()
             if isinstance(m, Message) and m.who != "system":
-                m.label.setMaximumWidth(w)
+                inner_max = max(120, w - 25)
+                if m.bubble is not None:
+                    m.bubble.setMaximumWidth(w)
+                m.label.setMaximumWidth(inner_max)
                 fm = m.label.fontMetrics()
-                m.label.setMinimumWidth(min(w, fm.horizontalAdvance(m.full) + 30))
+                m.label.setMinimumWidth(min(inner_max, max(54, fm.horizontalAdvance(m.full) + 10)))
 
     def _type_step(self) -> None:
         if not self._typing:

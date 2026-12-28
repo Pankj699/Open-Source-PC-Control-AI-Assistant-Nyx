@@ -387,11 +387,12 @@ class NyxAgent:
         except Exception:
             pass
 
-    def _save_turn(self, user_text: str, reply_text: str):
+    def _save_turn(self, user_text: str, reply_text: str, user_ts: str | None = None):
+        now_ts = time.strftime("%I:%M %p").lstrip("0")
         if user_text:
-            self._saved_turns.append({"role": "user", "text": user_text})
+            self._saved_turns.append({"role": "user", "text": user_text, "ts": user_ts or now_ts})
         if reply_text:
-            self._saved_turns.append({"role": "assistant", "text": reply_text})
+            self._saved_turns.append({"role": "assistant", "text": reply_text, "ts": now_ts})
         self._saved_turns = self._saved_turns[-40:]
         self.save_history_now()
 
@@ -856,6 +857,7 @@ class NyxAgent:
         audio_bytes: Optional[bytes] = None,
         file_paths: Optional[list[str]] = None,
     ) -> str:
+        user_ts = time.strftime("%I:%M %p").lstrip("0")
         last_err: Exception | None = None
         reply = ""
         for attempt in range(3):
@@ -933,7 +935,7 @@ class NyxAgent:
                 label = "📎 " + ", ".join(Path(p).name for p in file_paths)
             else:
                 label = "🎤 Voice instruction"
-            self._save_turn(label, reply)
+            self._save_turn(label, reply, user_ts=user_ts)
         return reply
 
     def _chat_gemini(

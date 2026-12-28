@@ -332,7 +332,7 @@ class NyxController(QObject):
             for item in saved:
                 who = "you" if item.get("role") == "user" else "cat"
                 txt = item.get("text", "")
-                self.hud.chat.add(who, txt, animate=False)
+                self.hud.chat.add(who, txt, animate=False, timestamp=item.get("ts", ""))
                 if who == "you" and txt and not txt.startswith("🎤"):
                     self.hud.chat.input.record_history(txt)
         else:
@@ -492,7 +492,7 @@ class NyxController(QObject):
             for item in turns:
                 who = "you" if item.get("role") == "user" else "cat"
                 txt = item.get("text", "")
-                self.hud.chat.add(who, txt, animate=False)
+                self.hud.chat.add(who, txt, animate=False, timestamp=item.get("ts", ""))
                 if who == "you" and txt and not txt.startswith("🎤"):
                     self.hud.chat.input.record_history(txt)
         else:
