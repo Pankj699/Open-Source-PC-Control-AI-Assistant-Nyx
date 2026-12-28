@@ -323,8 +323,11 @@ class NyxController(QObject):
                 ],
             )
 
-    def _test_provider(self, provider: str, key: str, model: str = "") -> tuple[bool, str]:
-        return test_provider_connection(provider, key, model)
+    def _test_provider(self, provider: str, key: str, model: str = "") -> str:
+        ok, msg = test_provider_connection(provider, key, model)
+        if not ok:
+            raise RuntimeError(msg)
+        return msg
 
     def _sync_snow_state(self):
         busy = bool(self.worker and self.worker.isRunning())

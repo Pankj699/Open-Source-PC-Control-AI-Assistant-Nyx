@@ -845,6 +845,28 @@ class NyxAgent:
                 break
 
         if last_err is not None and not (cancel_check and cancel_check()):
+            # If Gemini hit 429 on primary model, try alternate Gemini model with separate quota
+            if self.provider == "gemini" and "429" in str(last_err):
+                for alt_gem in ("gemini-3.1-flash-lite", "gemini-2.5-flash"):
+                    if alt_gem == self.model:
+                        continue
+                    old_m = self.model
+                    try:
+                        self.model = alt_gem
+                        reply = self._run_provider_once(
+                            "gemini", user_text, cancel_check, audio_bytes, file_paths
+                        )
+                        if reply == "(Stopped by user.)":
+                            return reply
+                        reply = f"[{alt_gem}] {reply}"
+                        last_err = None
+                        break
+                    except Exception:
+                        continue
+                    finally:
+                        self.model = old_m
+
+        if last_err is not None and not (cancel_check and cancel_check()):
             # Try backup configured providers if primary failed
             for alt in ("groq", "openrouter", "gemini", "ollama"):
                 if cancel_check and cancel_check():
@@ -869,6 +891,8 @@ class NyxAgent:
             err_s = str(last_err)
             if "11001" in err_s or "getaddrinfo" in err_s.lower():
                 return "Network/DNS error (getaddrinfo failed). Check your internet connection or switch to Ollama (offline) in Settings."
+            if "429" in err_s:
+                return "Gemini free-tier quota limit reached (429). Wait ~30s, create a key in a NEW Google Cloud project, or switch to Groq/OpenRouter in Settings -> AI & Voice."
             return f"Error: {err_s[:240]}"
 
         if reply != "(Stopped by user.)":
