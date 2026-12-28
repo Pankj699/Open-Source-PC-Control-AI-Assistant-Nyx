@@ -255,10 +255,7 @@ class NyxController(QObject):
         self._menu: RadialMenu | None = None
         self.tab_kb = TabletKeyboardBridge()
         self.tab_overlay = TabletTouchOverlay()
-        self.tab_overlay.mouse_move_requested.connect(self.tab_kb.send_mouse_move)
-        self.tab_overlay.mouse_down_requested.connect(self.tab_kb.send_mouse_down)
-        self.tab_overlay.mouse_up_requested.connect(self.tab_kb.send_mouse_up)
-        self.tab_overlay.mouse_scroll_requested.connect(self.tab_kb.send_mouse_scroll)
+        self.tab_overlay.mouse_uhid_requested.connect(self.tab_kb.send_mouse_uhid)
         self.tab_overlay.keyevent_requested.connect(self.tab_kb.send_keyevent)
         self.tab_pill = TabletModePill()
         self.tab_pill.switch_to_pc.connect(self.toggle_tablet_keyboard)

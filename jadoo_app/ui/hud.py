@@ -2664,12 +2664,9 @@ class TabletModePill(QWidget):
 
 
 class TabletTouchOverlay(QWidget):
-    """Translucent fullscreen capture surface mapping PC mouse -> Android tablet mouse."""
+    """Translucent fullscreen capture surface forwarding relative HID mouse to Android tablet."""
 
-    mouse_move_requested = Signal(int, int, bool)
-    mouse_down_requested = Signal(int, int)
-    mouse_up_requested = Signal(int, int)
-    mouse_scroll_requested = Signal(int, int, float)
+    mouse_uhid_requested = Signal(int, int, int, int)  # dx, dy, buttons, wheel
     keyevent_requested = Signal(int)
 
     def __init__(self):
@@ -2681,8 +2678,9 @@ class TabletTouchOverlay(QWidget):
         self.setCursor(Qt.BlankCursor)
         self._tab_w = 1920
         self._tab_h = 1200
-        self._pressed = False
-        self._last_move_t = 0.0
+        self._buttons = 0
+        self._last_pos: QPoint | None = None
+        self._ignoring_warp = False
         self._ripple_pos: QPoint | None = None
         self._ripple_alpha = 0.0
         self._ripple_timer = QTimer(self, interval=30, timeout=self._step_ripple)
@@ -2690,10 +2688,14 @@ class TabletTouchOverlay(QWidget):
     def show_for(self, tab_w: int, tab_h: int) -> None:
         self._tab_w = max(320, int(tab_w))
         self._tab_h = max(320, int(tab_h))
-        self._last_move_t = 0.0
+        self._buttons = 0
         scr = QGuiApplication.primaryScreen().geometry()
         self.setGeometry(scr)
         self.show()
+        center = self.rect().center()
+        self._last_pos = center
+        self._ignoring_warp = True
+        QCursor.setPos(self.mapToGlobal(center))
 
     def _to_tablet(self, pos: QPoint) -> tuple[int, int]:
         w = max(1, self.width())
@@ -2717,42 +2719,54 @@ class TabletTouchOverlay(QWidget):
         self.update()
 
     def mouseMoveEvent(self, e) -> None:
-        now = time.monotonic()
-        if now - self._last_move_t < 0.008:
+        pos = e.position().toPoint()
+        if self._ignoring_warp:
+            self._ignoring_warp = False
+            self._last_pos = pos
             return
-        self._last_move_t = now
-        tx, ty = self._to_tablet(e.position().toPoint())
-        self.mouse_move_requested.emit(tx, ty, self._pressed)
+        if self._last_pos is None:
+            self._last_pos = pos
+            return
+        dx = pos.x() - self._last_pos.x()
+        dy = pos.y() - self._last_pos.y()
+        self._last_pos = pos
+        if dx != 0 or dy != 0:
+            self.mouse_uhid_requested.emit(dx, dy, self._buttons, 0)
+        # Re-center if near screen edges (except top-center Switch to PC pill area)
+        in_top_pill = (abs(pos.x() - self.width() // 2) < 220 and pos.y() < 75)
+        if not in_top_pill and (pos.x() < 60 or pos.x() > self.width() - 60 or pos.y() < 60 or pos.y() > self.height() - 60):
+            center = self.rect().center()
+            self._ignoring_warp = True
+            self._last_pos = center
+            QCursor.setPos(self.mapToGlobal(center))
 
     def mousePressEvent(self, e) -> None:
         pos = e.position().toPoint()
+        self._trigger_ripple(pos)
         if e.button() == Qt.LeftButton:
-            self._pressed = True
-            self._trigger_ripple(pos)
-            tx, ty = self._to_tablet(pos)
-            self.mouse_down_requested.emit(tx, ty)
+            self._buttons |= 1
+            self.mouse_uhid_requested.emit(0, 0, self._buttons, 0)
         elif e.button() == Qt.RightButton:
-            self._trigger_ripple(pos)
-            self.keyevent_requested.emit(4)   # KEYCODE_BACK
+            self._buttons |= 2
+            self.mouse_uhid_requested.emit(0, 0, self._buttons, 0)
         elif e.button() == Qt.MiddleButton:
-            self._trigger_ripple(pos)
-            self.keyevent_requested.emit(3)   # KEYCODE_HOME
+            self._buttons |= 4
+            self.mouse_uhid_requested.emit(0, 0, self._buttons, 0)
 
     def mouseReleaseEvent(self, e) -> None:
-        if e.button() != Qt.LeftButton:
-            return
-        self._pressed = False
-        pos = e.position().toPoint()
-        tx, ty = self._to_tablet(pos)
-        self.mouse_up_requested.emit(tx, ty)
+        if e.button() == Qt.LeftButton:
+            self._buttons &= ~1
+        elif e.button() == Qt.RightButton:
+            self._buttons &= ~2
+        elif e.button() == Qt.MiddleButton:
+            self._buttons &= ~4
+        self.mouse_uhid_requested.emit(0, 0, self._buttons, 0)
 
     def wheelEvent(self, e) -> None:
         dy = e.angleDelta().y()
         if dy == 0:
             return
-        pos = e.position().toPoint()
-        tx, ty = self._to_tablet(pos)
-        self.mouse_scroll_requested.emit(tx, ty, 2.0 if dy > 0 else -2.0)
+        self.mouse_uhid_requested.emit(0, 0, self._buttons, 2 if dy > 0 else -2)
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)

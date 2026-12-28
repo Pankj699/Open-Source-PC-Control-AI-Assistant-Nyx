@@ -25,6 +25,16 @@ IS_WIN = sys.platform == "win32"
 SCRCPY_SERVER_LOCAL = Path(__file__).resolve().parent.parent / "assets" / "scrcpy-server.jar"
 SCRCPY_SERVER_REMOTE = "/data/local/tmp/scrcpy-server.jar"
 SCRCPY_PORT = 27183
+_UHID_MOUSE_ID = 1
+_UHID_MOUSE_DESC = bytes([
+    0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01,
+    0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03,
+    0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01,
+    0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x01,
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38,
+    0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03,
+    0x81, 0x06, 0xC0, 0xC0,
+])
 
 _SPECIAL_KEYCODES: dict[str, int] = {
     "enter": 66,
@@ -238,6 +248,12 @@ class TabletKeyboardBridge:
         self._mods.clear()
         self._q.put(None)
         if self._ctrl_sock is not None:
+            if self._use_scrcpy:
+                try:
+                    # UHID_DESTROY (type=14, id=1) so Android removes the virtual mouse cursor
+                    self._ctrl_sock.sendall(struct.pack(">BH", 14, _UHID_MOUSE_ID))
+                except Exception:
+                    pass
             try:
                 self._ctrl_sock.close()
             except Exception:
@@ -288,9 +304,9 @@ class TabletKeyboardBridge:
         if self._active:
             self._q.put(("keyevent", int(keycode)))
 
-    def send_mouse_move(self, x: int, y: int, pressed: bool = False) -> None:
+    def send_mouse_uhid(self, dx: int, dy: int, buttons: int = 0, wheel: int = 0) -> None:
         if self._active:
-            self._q.put(("mouse_move", (int(x), int(y), bool(pressed))))
+            self._q.put(("mouse_uhid", (int(dx), int(dy), int(buttons), int(wheel))))
 
     def send_mouse_down(self, x: int, y: int) -> None:
         if self._active:
@@ -394,9 +410,9 @@ class TabletKeyboardBridge:
         if self._active:
             self._q.put(("keyevent", int(keycode)))
 
-    def send_mouse_move(self, x: int, y: int, pressed: bool = False) -> None:
+    def send_mouse_uhid(self, dx: int, dy: int, buttons: int = 0, wheel: int = 0) -> None:
         if self._active:
-            self._q.put(("mouse_move", (int(x), int(y), bool(pressed))))
+            self._q.put(("mouse_uhid", (int(dx), int(dy), int(buttons), int(wheel))))
 
     def send_mouse_down(self, x: int, y: int) -> None:
         if self._active:
@@ -428,11 +444,12 @@ class TabletKeyboardBridge:
                 [
                     self._adb, "shell", f"CLASSPATH={SCRCPY_SERVER_REMOTE}",
                     "app_process", "/", "com.genymobile.scrcpy.Server",
-                    "1.20", "info", "0", "8000000", "0", "-1", "true", "-", "false", "true", "0", "false", "false", "-", "-", "false",
+                    "5.2", "video=false", "audio=false", "control=true",
+                    "tunnel_forward=true", "send_device_meta=false", "send_dummy_byte=true",
                 ],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags,
             )
-            s1 = None
+            s = None
             for _ in range(30):
                 if not self._active:
                     return False
@@ -440,35 +457,23 @@ class TabletKeyboardBridge:
                     cand = socket.create_connection(("127.0.0.1", SCRCPY_PORT), timeout=1.0)
                     b = cand.recv(1)
                     if b:
-                        s1 = cand
+                        s = cand
                         break
                     cand.close()
                 except OSError:
                     pass
                 time.sleep(0.1)
-            if s1 is None:
+            if s is None:
                 return False
-            s2 = socket.create_connection(("127.0.0.1", SCRCPY_PORT), timeout=2.0)
-            s2.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            # Read 64-byte device name + 4-byte screen size (width, height)
-            meta = b""
-            s1.settimeout(2.0)
-            while len(meta) < 68:
-                chunk = s1.recv(68 - len(meta))
-                if not chunk:
-                    break
-                meta += chunk
-            if len(meta) == 68:
-                w, h = struct.unpack(">HH", meta[64:68])
-                if w >= 320 and h >= 320:
-                    self._tab_w, self._tab_h = w, h
-            else:
-                self._tab_w, self._tab_h = get_tablet_screen_size(self._adb)
-            self._vid_sock = s1
-            self._ctrl_sock = s2
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self._ctrl_sock = s
+            self._tab_w, self._tab_h = get_tablet_screen_size(self._adb)
+            # Register real UHID mouse device so Android displays the native arrow cursor
+            create_pkt = struct.pack(">BHHHBH", 12, _UHID_MOUSE_ID, 0, 0, 0, len(_UHID_MOUSE_DESC)) + _UHID_MOUSE_DESC
+            s.sendall(create_pkt)
+            # Send a tiny initial move so Android activates the cursor immediately
+            s.sendall(struct.pack(">BHHBbbb", 13, _UHID_MOUSE_ID, 4, 0, 1, 1, 0))
             self._use_scrcpy = True
-            self._vid_thread = threading.Thread(target=self._drain_video, daemon=True, name="TabletVideoDrain")
-            self._vid_thread.start()
             return True
         except Exception:
             return False
@@ -510,8 +515,8 @@ class TabletKeyboardBridge:
             if item is None:
                 break
             kind, val = item
-            if kind == "mouse_move":
-                mx, my, pressed = val  # type: ignore[misc]
+            if kind == "mouse_uhid":
+                dx, dy, btns, wh = val  # type: ignore[misc]
                 while True:
                     try:
                         nxt = self._q.get_nowait()
@@ -520,15 +525,16 @@ class TabletKeyboardBridge:
                     if nxt is None:
                         self._q.put(None)
                         break
-                    if nxt[0] == "mouse_move":
-                        mx, my, pressed = nxt[1]  # type: ignore[misc]
+                    if nxt[0] == "mouse_uhid" and nxt[1][2] == btns and nxt[1][3] == 0 and wh == 0:
+                        dx += nxt[1][0]
+                        dy += nxt[1][1]
                     else:
-                        self._dispatch_item(("mouse_move", (mx, my, pressed)))
+                        self._dispatch_item(("mouse_uhid", (dx, dy, btns, wh)))
                         self._dispatch_item(nxt)
-                        mx = None
+                        dx = None
                         break
-                if mx is not None:
-                    self._dispatch_item(("mouse_move", (mx, my, pressed)))
+                if dx is not None:
+                    self._dispatch_item(("mouse_uhid", (dx, dy, btns, wh)))
             elif kind == "text":
                 buf = [str(val)]
                 deadline = time.monotonic() + (0.008 if self._use_scrcpy else 0.025)
@@ -566,24 +572,19 @@ class TabletKeyboardBridge:
                 if raw:
                     self._send_scrcpy_pkt(struct.pack(">BI", 1, len(raw)) + raw)
                 return
-            if kind == "mouse_move":
-                x, y, pressed = val  # type: ignore[misc]
-                act = 2 if pressed else 7   # ACTION_MOVE (2) vs ACTION_HOVER_MOVE (7)
-                press = 0xFFFF if pressed else 0
-                btns = 1 if pressed else 0
-                self._send_scrcpy_pkt(struct.pack(">BBqiiHHHi", 2, act, -1, int(x), int(y), self._tab_w, self._tab_h, press, btns))
-                return
-            if kind == "mouse_down":
-                x, y = val  # type: ignore[misc]
-                self._send_scrcpy_pkt(struct.pack(">BBqiiHHHi", 2, 0, -1, int(x), int(y), self._tab_w, self._tab_h, 0xFFFF, 1))
-                return
-            if kind == "mouse_up":
-                x, y = val  # type: ignore[misc]
-                self._send_scrcpy_pkt(struct.pack(">BBqiiHHHi", 2, 1, -1, int(x), int(y), self._tab_w, self._tab_h, 0, 0))
-                return
-            if kind == "mouse_scroll":
-                x, y, vs = val  # type: ignore[misc]
-                self._send_scrcpy_pkt(struct.pack(">BiiHHii", 3, int(x), int(y), self._tab_w, self._tab_h, 0, int(vs)))
+            if kind == "mouse_uhid":
+                dx, dy, btns, wh = val  # type: ignore[misc]
+                wh_c = max(-127, min(127, int(wh)))
+                rx, ry = int(dx), int(dy)
+                while True:
+                    sx = max(-127, min(127, rx))
+                    sy = max(-127, min(127, ry))
+                    self._send_scrcpy_pkt(struct.pack(">BHHBbbb", 13, _UHID_MOUSE_ID, 4, int(btns) & 0x07, sx, sy, wh_c))
+                    rx -= sx
+                    ry -= sy
+                    wh_c = 0
+                    if rx == 0 and ry == 0:
+                        break
                 return
 
         # Fallback: adb shell pipe
