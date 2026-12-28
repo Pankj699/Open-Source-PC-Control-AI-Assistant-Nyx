@@ -77,7 +77,7 @@ class Settings:
     wander: bool = True               # teleports around the screen now and then
     chat_size: str = "medium"         # small | medium | large
     dnd_fullscreen: bool = True       # hide while a fullscreen game / video is in front
-    winter_effect: bool = True        # smooth falling snow & silhouette snow drift
+    seasonal_effect: bool = True      # snow, rain, petals, fireflies, leaves by month
     morning_briefing: bool = True     # first time you see him each day
     city: str = ""                    # optional override; normally found automatically
     auto_city: str = ""               # found from your connection (app/location.py)
@@ -224,6 +224,8 @@ def load_settings() -> Settings:
                 raw["model"] = ""         # old model overrides: go automatic
             if "sprite_scale" in raw:
                 raw.setdefault("scale", raw["sprite_scale"])
+            if "winter_effect" in raw:
+                raw.setdefault("seasonal_effect", raw["winter_effect"])
             for k, v in raw.items():
                 if k in Settings.__dataclass_fields__ and k != "personality":
                     setattr(s, k, v)

@@ -154,7 +154,7 @@ def sync_nyx_to_jadoo_settings(cfg: dict) -> Settings:
     s.scale = max(0.7, min(1.5, float(cfg.get("pet_size", 130)) / 130.0))
     s.wander = bool(cfg.get("wander_around", False))
     s.dnd_fullscreen = bool(cfg.get("hide_in_fullscreen", True))
-    s.winter_effect = bool(cfg.get("winter_effect", True))
+    s.seasonal_effect = bool(cfg.get("seasonal_effect", cfg.get("winter_effect", True)))
     s.morning_briefing = bool(cfg.get("daily_briefing", False))
     s.learn_enabled = bool(cfg.get("learn_from_chats", True))
 
@@ -200,7 +200,7 @@ def sync_jadoo_settings_to_nyx(s: Settings) -> None:
     cfg["pet_size"] = int(round(s.scale * 130))
     cfg["wander_around"] = bool(s.wander)
     cfg["hide_in_fullscreen"] = bool(s.dnd_fullscreen)
-    cfg["winter_effect"] = bool(s.winter_effect)
+    cfg["seasonal_effect"] = bool(s.seasonal_effect)
     cfg["daily_briefing"] = bool(s.morning_briefing)
     cfg["learn_from_chats"] = bool(s.learn_enabled)
 
@@ -245,7 +245,7 @@ class NyxController(QObject):
 
         self.cat = CatWidget(self.settings.scale, can_wander=lambda: bool(self.settings.wander))
         self.cat.set_avatar(getattr(self.settings, "avatar", "spidyy"))
-        self.cat.set_winter_enabled(bool(self.settings.winter_effect))
+        self.cat.set_seasonal_enabled(bool(self.settings.seasonal_effect))
         self.hud = Hud(self.cat, self.settings, self.memory, self._test_provider)
         self.cat.set_hud_open(self.hud.is_open())
         self._menu: RadialMenu | None = None
@@ -676,7 +676,7 @@ class NyxController(QObject):
             return
         self.agent.reload_config()
         self.cat.set_avatar(new_av)
-        self.cat.set_winter_enabled(bool(self.settings.winter_effect))
+        self.cat.set_seasonal_enabled(bool(self.settings.seasonal_effect))
         self.hud.chat.set_cat_name(self.settings.cat_name)
         self.wake_listener.set_paused(not bool(self.settings.wake_word))
         self._register_hotkeys()

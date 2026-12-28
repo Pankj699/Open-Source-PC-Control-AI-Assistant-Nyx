@@ -34,6 +34,8 @@ from PySide6.QtWidgets import (QAbstractButton, QFrame, QGraphicsOpacityEffect,
                                QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import theme
+from . import seasons
+from .seasons import SeasonParticle, SEASON_SPEC, current_season, newly_cleared, paint_particles, paint_surface_effect, spawn_particle, step_particles
 from .. import hotkeys as HK
 from .. import i18n
 from .showcase import ShowPage
@@ -1354,7 +1356,7 @@ class SettingsPage(QWidget):
         jadoo.add(self._toggle("wander", "Wander around"))
         jadoo.add(self._toggle("dnd_fullscreen", "Hide in fullscreen"))
         jadoo.add(self._toggle("morning_briefing", "Daily briefing"))
-        jadoo.add(self._toggle("winter_effect", "Winter snow"))
+        jadoo.add(self._toggle("seasonal_effect", "Seasonal effects", "Snow, rain, petals, and leaves by month"))
 
         priv = Card()
         priv.add(self._toggle("learn_enabled", "Learn from chats"))
@@ -2029,11 +2031,15 @@ class Hud(QWidget):
         self.fade = QGraphicsOpacityEffect(self.stack)
         self.fade.setOpacity(0.0)
         self.stack.setGraphicsEffect(self.fade)
-        self._hud_snow_alpha = 0.0
-        self._hud_snow_cover = 0.0
-        self._hud_snow_brush: list[list[float]] = []
-        self._hud_snowflakes: list[list[float]] = []
-        self._hud_snow_spawn = 0.0
+        self._hud_season = current_season()
+        self._hud_season_check_in = 60.0
+        self._hud_season_alpha = 0.0
+        self._hud_season_cover = 0.0
+        self._hud_season_brush: list[list[float]] = []
+        self._hud_season_particles: list[SeasonParticle] = []
+        self._hud_swiped: list[SeasonParticle] = []
+        self._hud_season_spawn = 0.0
+        self._hud_cursor_pos: QPointF | None = None
 
         # wiring
         self.bubble.clicked.connect(lambda: self.open("chat"))
@@ -2255,182 +2261,176 @@ class Hud(QWidget):
         self.stack.move(int(r.x()), int(r.y()))
         self.follow()
         if not self.page and self.alpha.value < 0.02:
-            self._hud_snow_alpha = 0.0
-            self._hud_snow_cover = 0.0
-            self._hud_snow_brush.clear()
-            self._hud_snowflakes.clear()
+            self._hud_season_alpha = 0.0
+            self._hud_season_cover = 0.0
+            self._hud_season_brush.clear()
+            self._hud_season_particles.clear()
+            self._hud_swiped.clear()
             self._frame.stop()
             self.hide()
             return
-        self._step_hud_snow(dt, r, settled)
+        self._step_hud_season(dt, r, settled)
         # 60 fps while morphing, 30 once settled; and nothing is repainted
         # unless the panel actually looks different from the last frame
         moving = abs(self.w.vel) + abs(self.h.vel) > 4 or abs(self.alpha.vel) > 0.05
-        snow_anim = (
-            self._hud_snow_alpha > 0.01
-            or self._hud_snow_cover > 0.01
-            or bool(self._hud_snowflakes)
-            or bool(self._hud_snow_brush)
+        season_anim = (
+            self._hud_season_alpha > 0.01
+            or self._hud_season_cover > 0.01
+            or bool(self._hud_season_particles)
+            or bool(self._hud_swiped)
+            or bool(self._hud_season_brush)
         )
-        want = 16 if (moving or bool(self._hud_snow_brush)) else 33
+        want = 16 if (moving or bool(self._hud_season_brush) or bool(self._hud_swiped)) else 33
         if self._frame.interval() != want:
             self._frame.setInterval(want)
-        snow_look = (
+        season_look = (
             (
-                round(self._hud_snow_alpha, 2),
-                round(self._hud_snow_cover, 2),
-                round(self._t, 1) if snow_anim else 0.0,
-                len(self._hud_snowflakes),
-                len(self._hud_snow_brush),
+                self._hud_season,
+                round(self._hud_season_alpha, 2),
+                round(self._hud_season_cover, 2),
+                round(self._t, 1) if season_anim else 0.0,
+                len(self._hud_season_particles),
+                len(self._hud_swiped),
+                len(self._hud_season_brush),
             )
-            if snow_anim
+            if season_anim
             else None
         )
         look = (round(self.w.value, 1), round(self.h.value, 1), round(self.alpha.value, 3),
-                self.mapFromGlobal(self.cat.head_anchor()).x(), self.below, self.page, snow_look)
+                self.mapFromGlobal(self.cat.head_anchor()).x(), self.below, self.page, season_look)
         if look != self._look:
             self._look = look
             self.update()
 
-    def _step_hud_snow(self, dt: float, r: QRectF, settled: bool) -> None:
-        wanted = bool(getattr(self.s, "winter_effect", True)) and self.is_open() and settled
-        if wanted:
-            self._hud_snow_alpha = min(1.0, self._hud_snow_alpha + dt * 1.4)
-            self._hud_snow_cover = min(1.0, self._hud_snow_cover + dt * 0.42)
-        else:
-            self._hud_snow_alpha = max(0.0, self._hud_snow_alpha - dt * 2.2)
-            self._hud_snow_cover = max(0.0, self._hud_snow_cover - dt * 1.8)
+    def _hud_top_segment(self, r: QRectF) -> list[tuple[float, float]]:
+        if r.width() <= 60:
+            return []
+        x0 = r.left() + 18.0
+        x1 = r.right() - 18.0
+        y_base = r.top() + 0.5
+        steps = 32
+        return [(x0 + (x1 - x0) * (i / steps), y_base) for i in range(steps + 1)]
 
-        # Decay cursor brush-off points
+    def _step_hud_season(self, dt: float, r: QRectF, settled: bool) -> None:
+        self._hud_season_check_in -= dt
+        if self._hud_season_check_in <= 0.0:
+            self._hud_season_check_in = 60.0
+            new_season = current_season()
+            if new_season != self._hud_season:
+                self._hud_season = new_season
+                self._hud_season_cover = 0.0
+                self._hud_season_particles.clear()
+
+        wanted = bool(getattr(self.s, "seasonal_effect", True)) and self.is_open() and settled
+        if wanted:
+            self._hud_season_alpha = min(1.0, self._hud_season_alpha + dt * 1.4)
+            self._hud_season_cover = min(1.0, self._hud_season_cover + dt * 0.42)
+        else:
+            self._hud_season_alpha = max(0.0, self._hud_season_alpha - dt * 2.2)
+            self._hud_season_cover = max(0.0, self._hud_season_cover - dt * 1.8)
+
         kept_brush: list[list[float]] = []
-        for pt in self._hud_snow_brush:
+        for pt in self._hud_season_brush:
             pt[2] = max(0.0, pt[2] - dt * 0.55)
             if pt[2] > 0.03:
                 kept_brush.append(pt)
-        self._hud_snow_brush = kept_brush
+        self._hud_season_brush = kept_brush
 
-        # Record cursor hover along the top edge of the panel to melt/uncover snow
-        if (self._hud_snow_alpha > 0.01 or self._hud_snow_cover > 0.01) and r.width() > 30:
+        self._hud_cursor_pos = None
+        if (self._hud_season_alpha > 0.01 or self._hud_season_cover > 0.01) and r.width() > 30:
             local = self.mapFromGlobal(QCursor.pos())
             if (r.left() - 28 <= local.x() <= r.right() + 28
                     and r.top() - 32 <= local.y() <= r.top() + 34):
                 lx, ly = float(local.x()), float(local.y())
+                self._hud_cursor_pos = QPointF(lx, ly)
+                prev_stamps = list(self._hud_season_brush)
+                new_stamp = [lx, ly, 1.0]
+                if self._hud_season in ("autumn", "spring") and self._hud_season_cover > 0.12:
+                    pts = self._hud_top_segment(r)
+                    for cx, cy in newly_cleared(pts, prev_stamps, new_stamp, rad=26.0)[:4]:
+                        self._hud_swiped.append(
+                            spawn_particle(self._hud_season, cx - 2.0, cx + 2.0, cy, min(r.bottom(), r.top() + 85.0), k=1.0, burst=True)
+                        )
                 merged = False
-                for pt in self._hud_snow_brush:
+                for pt in self._hud_season_brush:
                     if (pt[0] - lx) ** 2 + (pt[1] - ly) ** 2 < 225.0:
-                        pt[0] = lx
-                        pt[1] = ly
-                        pt[2] = 1.0
+                        pt[0], pt[1], pt[2] = lx, ly, 1.0
                         merged = True
                         break
                 if not merged:
-                    self._hud_snow_brush.append([lx, ly, 1.0])
-                    if len(self._hud_snow_brush) > 20:
-                        self._hud_snow_brush.pop(0)
+                    self._hud_season_brush.append(new_stamp)
+                    if len(self._hud_season_brush) > 20:
+                        self._hud_season_brush.pop(0)
 
-        # Spawn & advance tiny drifting flakes above the panel top edge
+        spec = SEASON_SPEC[self._hud_season]
         if wanted and r.width() > 40:
-            self._hud_snow_spawn += dt
-            if self._hud_snow_spawn >= 0.16 and len(self._hud_snowflakes) < 18:
-                self._hud_snow_spawn = 0.0
-                self._hud_snowflakes.append([
-                    random.uniform(r.left() + 12.0, r.right() - 12.0),  # x
-                    r.top() - random.uniform(22.0, 42.0),               # y
-                    random.uniform(14.0, 26.0),                         # vy
-                    random.uniform(0.0, math.tau),                      # phase
-                    random.uniform(1.2, 2.3),                           # radius
-                    random.uniform(0.55, 0.92),                         # alpha
-                ])
-        else:
-            self._hud_snow_spawn = 0.0
-
-        kept_flakes: list[list[float]] = []
-        top_y = r.top() + 2.0
-        for fl in self._hud_snowflakes:
-            fl[1] += fl[2] * dt
-            fl[0] += math.sin(self._t * 1.9 + fl[3]) * 9.0 * dt
-            for bx, by, bs in self._hud_snow_brush:
-                dx, dy = fl[0] - bx, fl[1] - by
-                if dx * dx + dy * dy < 900.0 and bs > 0.1:
-                    fl[0] += (1.0 if dx >= 0 else -1.0) * 32.0 * dt * bs
-            if fl[1] <= top_y and (wanted or self._hud_snow_alpha > 0.02):
-                kept_flakes.append(fl)
-        self._hud_snowflakes = kept_flakes
-
-    def _hud_snow_brush_at(self, x: float, y: float) -> float:
-        att = 1.0
-        for bx, by, bs in self._hud_snow_brush:
-            d = math.hypot(x - bx, y - by)
-            if d < 28.0:
-                k = max(0.0, min(1.0, (d - 6.0) / 22.0))
-                att = min(att, 1.0 - bs * (1.0 - k))
-        return max(0.0, att)
-
-    def _paint_hud_snow(self, p: QPainter, r: QRectF) -> None:
-        if self._hud_snow_alpha <= 0.01 and not self._hud_snowflakes:
-            return
-        p.save()
-        p.setRenderHint(QPainter.Antialiasing, True)
-        alpha = max(0.0, min(1.0, self._hud_snow_alpha * max(0.0, min(1.0, self.alpha.value))))
-
-        # 1) Organic tapered 3D snow drift along the top edge of the HUD
-        if self._hud_snow_cover > 0.01 and alpha > 0.01 and r.width() > 60:
-            x0 = r.left() + 18.0
-            x1 = r.right() - 18.0
-            y_base = r.top() + 0.5
-            steps = 36
-            top_pts: list[QPointF] = []
-            bot_pts: list[QPointF] = []
-            for i in range(steps + 1):
-                u = i / steps
-                x = x0 + (x1 - x0) * u
-                taper = math.sin(math.pi * u) ** 0.55
-                wave = (
-                    0.72
-                    + 0.18 * math.sin(u * 13.0 + 0.6)
-                    + 0.10 * math.cos(u * 23.0 + 1.4)
+            self._hud_season_spawn -= dt
+            if self._hud_season_spawn <= 0.0 and len(self._hud_season_particles) < spec["max_hud"]:
+                lo, hi = spec["spawn_hud"]
+                self._hud_season_spawn = random.uniform(lo, hi)
+                self._hud_season_particles.append(
+                    spawn_particle(
+                        self._hud_season,
+                        r.left() + 12.0,
+                        r.right() - 12.0,
+                        r.top() - random.uniform(22.0, 42.0),
+                        r.top() + 2.0,
+                        k=1.0,
+                    )
                 )
-                att = self._hud_snow_brush_at(x, y_base)
-                thick = (2.2 + 5.8 * self._hud_snow_cover) * taper * wave * att
-                top_pts.append(QPointF(x, y_base - thick))
-                bot_pts.append(QPointF(x, y_base + min(1.6, thick * 0.25)))
+        else:
+            self._hud_season_spawn = 0.0
 
-            drift = QPainterPath()
-            drift.moveTo(top_pts[0])
-            for i in range(len(top_pts) - 1):
-                mid = (top_pts[i] + top_pts[i + 1]) * 0.5
-                drift.quadTo(top_pts[i], mid)
-            drift.lineTo(top_pts[-1])
-            for pt in reversed(bot_pts):
-                drift.lineTo(pt)
-            drift.closeSubpath()
+        self._hud_season_particles = step_particles(
+            self._hud_season_particles,
+            self._hud_season,
+            dt,
+            self._t,
+            floor_y=r.top() + 2.0,
+            top_y=r.top() - 44.0,
+            cursor_pos=self._hud_cursor_pos,
+            k=1.0,
+            wanted=wanted,
+            alpha=self._hud_season_alpha,
+            brush_pts=self._hud_season_brush,
+        )
+        if self._hud_swiped:
+            swipe_floor = min(r.bottom(), r.top() + 85.0)
+            self._hud_swiped = step_particles(
+                self._hud_swiped,
+                self._hud_season,
+                dt,
+                self._t,
+                floor_y=swipe_floor,
+                top_y=r.top() - 10.0,
+                cursor_pos=self._hud_cursor_pos,
+                k=1.0,
+                wanted=wanted,
+                alpha=self._hud_season_alpha,
+            )
 
-            # Subtle contact shadow on the panel top edge
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(8, 12, 20, int(70 * alpha * self._hud_snow_cover)))
-            p.drawPath(drift.translated(0.0, 1.8))
-
-            # 3D snow gradient (#ffffff crest -> #f0f6fd mid -> #cadaec cool underside)
-            grad = QLinearGradient(0.0, y_base - 9.0, 0.0, y_base + 2.0)
-            grad.setColorAt(0.0, QColor(255, 255, 255, int(248 * alpha)))
-            grad.setColorAt(0.55, QColor(240, 246, 253, int(242 * alpha)))
-            grad.setColorAt(1.0, QColor(202, 218, 236, int(235 * alpha)))
-            p.setBrush(grad)
-            p.drawPath(drift)
-
-        # 2) Tiny drifting flakes above the panel top edge
-        if self._hud_snowflakes:
-            fade = alpha if self._hud_snow_alpha > 0.01 else max(0.0, min(1.0, self.alpha.value))
-            p.setPen(Qt.NoPen)
-            for x, y, _vy, _ph, rad, fa in self._hud_snowflakes:
-                dist = max(0.0, r.top() - y)
-                edge_fade = min(1.0, dist / 6.0) if dist < 6.0 else 1.0
-                a = int(255 * fa * fade * edge_fade)
-                if a <= 2:
-                    continue
-                p.setBrush(QColor(244, 249, 255, a))
-                p.drawEllipse(QPointF(x, y), rad, rad)
-        p.restore()
+    def _paint_hud_season(self, p: QPainter, r: QRectF) -> None:
+        if self._hud_season_alpha <= 0.01 and not self._hud_season_particles and not self._hud_swiped:
+            return
+        alpha = max(0.0, min(1.0, self._hud_season_alpha * max(0.0, min(1.0, self.alpha.value))))
+        segs = [self._hud_top_segment(r)]
+        if segs[0] and self._hud_season_cover > 0.01 and alpha > 0.01:
+            paint_surface_effect(
+                p,
+                segs,
+                self._hud_season,
+                self._hud_season_cover,
+                alpha,
+                self._t,
+                brush_pts=self._hud_season_brush,
+                cursor_pos=self._hud_cursor_pos,
+                k=1.0,
+                is_hud=True,
+            )
+        paint_particles(p, self._hud_season_particles, self._hud_season, alpha=alpha, floor_y=r.top() + 2.0, k=1.0)
+        if self._hud_swiped:
+            swipe_floor = min(r.bottom(), r.top() + 85.0)
+            paint_particles(p, self._hud_swiped, self._hud_season, alpha=alpha, floor_y=swipe_floor, k=1.0)
 
     def paintEvent(self, _e) -> None:
         a = max(0.0, min(1.0, self.alpha.value))
@@ -2458,7 +2458,7 @@ class Hud(QWidget):
         tri.closeSubpath()
         shape = path.united(tri)
         theme.paint_matte(p, shape)
-        self._paint_hud_snow(p, r)
+        self._paint_hud_season(p, r)
 
         if self.page == "confirm":               # asking before something risky: a still red edge
             p.setBrush(Qt.NoBrush)
