@@ -23,10 +23,10 @@ else:
     win32com = None
 
 from jadoo_app.config import Settings
-from jadoo_app.tab_keyboard import TabletKeyboardBridge
+from jadoo_app.tab_keyboard import TabletKeyboardBridge, get_tablet_screen_size
 from jadoo_app.ui import fonts
 from jadoo_app.ui.cat import CatWidget
-from jadoo_app.ui.hud import Hud, RadialMenu, TabletModePill
+from jadoo_app.ui.hud import Hud, RadialMenu, TabletModePill, TabletTouchOverlay
 from nyx_agent import (
     PROVIDERS,
     CONFIG_PATH,
@@ -254,6 +254,10 @@ class NyxController(QObject):
         self.cat.set_hud_open(self.hud.is_open())
         self._menu: RadialMenu | None = None
         self.tab_kb = TabletKeyboardBridge()
+        self.tab_overlay = TabletTouchOverlay()
+        self.tab_overlay.tap_requested.connect(self.tab_kb.send_tap)
+        self.tab_overlay.swipe_requested.connect(self.tab_kb.send_swipe)
+        self.tab_overlay.keyevent_requested.connect(self.tab_kb.send_keyevent)
         self.tab_pill = TabletModePill()
         self.tab_pill.switch_to_pc.connect(self.toggle_tablet_keyboard)
 
@@ -408,28 +412,33 @@ class NyxController(QObject):
             self.hud.close_panel()
             self._clear_hotkeys()
             hk = getattr(self.settings, "hotkey_tablet", "ctrl+alt+t") or "ctrl+alt+t"
+            adb_path = getattr(self.settings, "adb_path", "")
             ok, info = self.tab_kb.start(
                 hk,
                 on_toggle_requested=lambda: self._hotkey_fired.emit("tablet"),
-                adb_path=getattr(self.settings, "adb_path", ""),
+                adb_path=adb_path,
             )
             if not ok:
                 self._register_hotkeys()
                 self.hud.say(info, seconds=4.0)
                 return
+            tab_w, tab_h = get_tablet_screen_size(adb_path)
+            self.tab_overlay.show_for(tab_w, tab_h)
             self.tab_pill.show_for(info, hk)
             _play_chime(988, 100)
             hk_disp = hk.upper().replace("+", " + ")
-            self.hud.say(f"Keyboard connected to tablet ({info}). Press {hk_disp} to switch back to PC.", seconds=4.0)
+            self.hud.say(f"Keyboard & mouse connected to tablet ({info}, {tab_w}x{tab_h}). Press {hk_disp} to switch back to PC.", seconds=4.0)
         else:
             if not self.tab_kb.active:
+                self.tab_overlay.hide()
                 self.tab_pill.hide()
                 return
             self.tab_kb.stop()
+            self.tab_overlay.hide()
             self.tab_pill.hide()
             self._register_hotkeys()
             _play_chime(660, 90)
-            self.hud.say("Keyboard switched back to PC.", seconds=2.5)
+            self.hud.say("Keyboard & mouse switched back to PC.", seconds=2.5)
 
     def toggle_focus(self):
         if self._focus_timer.isActive():
@@ -728,6 +737,7 @@ class NyxController(QObject):
 
     def quit_app(self):
         self.tab_kb.stop()
+        self.tab_overlay.close()
         self.tab_pill.close()
         self.agent.save_history_now()
         self._clear_hotkeys()

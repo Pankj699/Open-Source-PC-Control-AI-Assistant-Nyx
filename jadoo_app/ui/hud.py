@@ -2644,7 +2644,7 @@ class TabletModePill(QWidget):
 
     def show_for(self, device: str, hotkey: str) -> None:
         hk_disp = (hotkey or "ctrl+alt+t").upper().replace("+", " + ")
-        self._label.setText(f"⌨ Tablet Keyboard ON  •  {hk_disp}")
+        self._label.setText(f"⌨🖱 Tablet Control ON  •  {hk_disp}")
         self.adjustSize()
         scr = QGuiApplication.primaryScreen().availableGeometry()
         self.move(scr.center().x() - self.width() // 2, scr.top() + 14)
@@ -2660,3 +2660,104 @@ class TabletModePill(QWidget):
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(theme.lime(0.65), 1.3))
         p.drawPath(path)
+
+
+class TabletTouchOverlay(QWidget):
+    """Translucent fullscreen capture surface mapping PC mouse -> Android tablet touch."""
+
+    tap_requested = Signal(int, int)
+    swipe_requested = Signal(int, int, int, int, int)
+    keyevent_requested = Signal(int)
+
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+                         | Qt.Tool | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CrossCursor)
+        self._tab_w = 1920
+        self._tab_h = 1200
+        self._press_pos: QPoint | None = None
+        self._ripple_pos: QPoint | None = None
+        self._ripple_alpha = 0.0
+        self._ripple_timer = QTimer(self, interval=30, timeout=self._step_ripple)
+
+    def show_for(self, tab_w: int, tab_h: int) -> None:
+        self._tab_w = max(320, int(tab_w))
+        self._tab_h = max(320, int(tab_h))
+        self._press_pos = None
+        scr = QGuiApplication.primaryScreen().geometry()
+        self.setGeometry(scr)
+        self.show()
+
+    def _to_tablet(self, pos: QPoint) -> tuple[int, int]:
+        w = max(1, self.width())
+        h = max(1, self.height())
+        tx = int(max(0, min(self._tab_w - 1, round((pos.x() / w) * self._tab_w))))
+        ty = int(max(0, min(self._tab_h - 1, round((pos.y() / h) * self._tab_h))))
+        return tx, ty
+
+    def _trigger_ripple(self, pos: QPoint) -> None:
+        self._ripple_pos = QPoint(pos)
+        self._ripple_alpha = 1.0
+        if not self._ripple_timer.isActive():
+            self._ripple_timer.start()
+        self.update()
+
+    def _step_ripple(self) -> None:
+        self._ripple_alpha = max(0.0, self._ripple_alpha - 0.12)
+        if self._ripple_alpha <= 0.01:
+            self._ripple_timer.stop()
+            self._ripple_pos = None
+        self.update()
+
+    def mousePressEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton:
+            self._press_pos = e.position().toPoint()
+        elif e.button() == Qt.RightButton:
+            self._trigger_ripple(e.position().toPoint())
+            self.keyevent_requested.emit(4)   # KEYCODE_BACK
+        elif e.button() == Qt.MiddleButton:
+            self._trigger_ripple(e.position().toPoint())
+            self.keyevent_requested.emit(3)   # KEYCODE_HOME
+
+    def mouseReleaseEvent(self, e) -> None:
+        if e.button() != Qt.LeftButton or self._press_pos is None:
+            return
+        end_pos = e.position().toPoint()
+        start_pos = self._press_pos
+        self._press_pos = None
+        self._trigger_ripple(end_pos)
+        dist = math.hypot(end_pos.x() - start_pos.x(), end_pos.y() - start_pos.y())
+        x1, y1 = self._to_tablet(start_pos)
+        if dist < 12.0:
+            self.tap_requested.emit(x1, y1)
+        else:
+            x2, y2 = self._to_tablet(end_pos)
+            dur = max(120, min(500, int(dist * 0.9)))
+            self.swipe_requested.emit(x1, y1, x2, y2, dur)
+
+    def wheelEvent(self, e) -> None:
+        dy = e.angleDelta().y()
+        if dy == 0:
+            return
+        pos = e.position().toPoint()
+        tx, ty = self._to_tablet(pos)
+        step = max(120, int(self._tab_h * 0.18))
+        ty2 = max(0, min(self._tab_h - 1, ty + (step if dy > 0 else -step)))
+        self.swipe_requested.emit(tx, ty, tx, ty2, 160)
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        # Alpha-2 wash captures mouse events across the entire screen
+        p.fillRect(self.rect(), QColor(0, 0, 0, 2))
+        # Subtle lime border to indicate Tablet Control Mode is active
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(theme.lime(0.55), 2.0))
+        p.drawRect(QRectF(1, 1, self.width() - 2, self.height() - 2))
+        if self._ripple_pos is not None and self._ripple_alpha > 0.01:
+            r = 8.0 + (1.0 - self._ripple_alpha) * 18.0
+            p.setPen(QPen(theme.lime(self._ripple_alpha * 0.85), 2.0))
+            p.drawEllipse(QPointF(self._ripple_pos), r, r)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -101,6 +102,29 @@ def is_device_connected(adb_path: str = "") -> tuple[bool, str]:
     if not online:
         return False, "No ADB tablet/device connected. Connect via USB or wireless ADB first."
     return True, online[0]
+
+
+def get_tablet_screen_size(adb_path: str = "") -> tuple[int, int]:
+    """Query connected Android device screen resolution via `adb shell wm size`."""
+    adb = resolve_adb(adb_path)
+    flags = subprocess.CREATE_NO_WINDOW if IS_WIN else 0
+    try:
+        res = subprocess.run(
+            [adb, "shell", "wm", "size"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=4,
+            creationflags=flags,
+        )
+        # Prefer Override size if present, else Physical size
+        matches = re.findall(r"(\d+)\s*x\s*(\d+)", res.stdout or "")
+        if matches:
+            w, h = matches[-1]
+            return max(320, int(w)), max(320, int(h))
+    except Exception:
+        pass
+    return 1920, 1200
 
 
 def _parse_hotkey(combo: str) -> tuple[frozenset[str], str]:
@@ -214,6 +238,18 @@ class TabletKeyboardBridge:
                 pass
             self._proc = None
 
+    def send_tap(self, x: int, y: int) -> None:
+        if self._active:
+            self._q.put(("tap", (int(x), int(y))))
+
+    def send_swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 200) -> None:
+        if self._active:
+            self._q.put(("swipe", (int(x1), int(y1), int(x2), int(y2), max(50, int(duration_ms)))))
+
+    def send_keyevent(self, keycode: int) -> None:
+        if self._active:
+            self._q.put(("keyevent", int(keycode)))
+
     def _on_key_event(self, event) -> bool:
         if not self._active:
             return True
@@ -291,6 +327,18 @@ class TabletKeyboardBridge:
                 except Exception:
                     pass
                 self._proc = None
+
+    def send_tap(self, x: int, y: int) -> None:
+        if self._active:
+            self._q.put(("tap", (int(x), int(y))))
+
+    def send_swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 200) -> None:
+        if self._active:
+            self._q.put(("swipe", (int(x1), int(y1), int(x2), int(y2), max(50, int(duration_ms)))))
+
+    def send_keyevent(self, keycode: int) -> None:
+        if self._active:
+            self._q.put(("keyevent", int(keycode)))
         return False
 
     def _worker_loop(self) -> None:
@@ -305,6 +353,12 @@ class TabletKeyboardBridge:
             kind, val = item
             if kind == "keyevent":
                 self._send_cmd(f"input keyevent {int(val)}")
+            elif kind == "tap":
+                x, y = val  # type: ignore[misc]
+                self._send_cmd(f"input tap {int(x)} {int(y)}")
+            elif kind == "swipe":
+                x1, y1, x2, y2, dur = val  # type: ignore[misc]
+                self._send_cmd(f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(dur)}")
             elif kind == "text":
                 buf = [str(val)]
                 deadline = time.monotonic() + 0.025
