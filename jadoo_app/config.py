@@ -77,6 +77,7 @@ class Settings:
     wander: bool = True               # teleports around the screen now and then
     chat_size: str = "medium"         # small | medium | large
     dnd_fullscreen: bool = True       # hide while a fullscreen game / video is in front
+    winter_effect: bool = True        # smooth falling snow & silhouette snow drift
     morning_briefing: bool = True     # first time you see him each day
     city: str = ""                    # optional override; normally found automatically
     auto_city: str = ""               # found from your connection (app/location.py)

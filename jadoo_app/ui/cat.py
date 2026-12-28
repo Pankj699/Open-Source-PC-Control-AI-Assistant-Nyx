@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from typing import Callable
 
 from PySide6.QtCore import QElapsedTimer, QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QImage, QPainter, QPen,
-                           QRadialGradient)
+from PySide6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QImage, QLinearGradient,
+                           QPainter, QPainterPath, QPen, QRadialGradient)
 from PySide6.QtWidgets import QWidget
 
 from .cat_rig import EYE, Pose, Spring, _accent, _heart, draw_cat
@@ -54,6 +54,17 @@ class _Spark:
     kind: str = "spark"      # spark | puff | pixel
 
 
+@dataclass
+class _Snowflake:
+    x: float
+    y: float
+    vx: float
+    vy: float
+    r: float
+    alpha: float
+    phase: float
+
+
 class CatWidget(QWidget):
     clicked = Signal()
     double_clicked = Signal()
@@ -77,18 +88,15 @@ class CatWidget(QWidget):
 
         self.state = "idle"
         self.avatar = "spidyy"
-        self.snow_suppressed = False
+        self._winter_enabled = True
+        self._hud_open = False
         self._snow_alpha = 0.0
-        self._snow_puffs = [
-            # Head crown snow puffs
-            [-18, -104, 7.0, 0.0], [-9, -107, 8.5, 0.0], [0, -108, 9.0, 0.0],
-            [9, -107, 8.5, 0.0], [18, -104, 7.0, 0.0], [-25, -97, 6.5, 0.0],
-            [25, -97, 6.5, 0.0], [-14, -99, 6.5, 0.0], [14, -99, 6.5, 0.0],
-            # Shoulders & arms
-            [-23, -43, 6.0, 0.0], [-15, -46, 6.5, 0.0], [15, -46, 6.5, 0.0], [23, -43, 6.0, 0.0],
-            # Boots / paws
-            [-14, -6, 5.5, 0.0], [-8, -5, 5.0, 0.0], [8, -5, 5.0, 0.0], [14, -6, 5.5, 0.0],
-        ]
+        self._snow_cover = 0.0
+        self._snow_flakes: list[_Snowflake] = []
+        self._snow_spawn_in = 0.0
+        self._snow_brush: list[list[float]] = []   # [x, y, strength]
+        self._snow_seg_cache: tuple | None = None
+        self._snow_segs: list[list[tuple[float, float]]] = []
         self.t = 0.0
         self.rest_dir = random.choice((-1, 1))
 
@@ -449,7 +457,7 @@ class CatWidget(QWidget):
         self._scan_fade = max(0.0, min(1.0, self._scan_fade + (dt * 3 if self.scanning else -dt * 2)))
         self._pace()
         self._particles(dt)
-        self._step_winter_snow(dt)
+        self._update_snow(dt)
         if self.away and self.sp["alpha"].value < 0.03 and self.isVisible():
             self.hide()                      # fully faded: get out of the way
         speed = {"thinking": 5.0, "happy": 7.0, "sleeping": 1.0,
@@ -476,7 +484,10 @@ class CatWidget(QWidget):
                   or self.expr or abs(e.value - e.target) > 0.01 or abs(e.vel) > 0.05
                   or self.state in ("happy",)
                   or self._slow_blink_t >= 0 or self.sp["knead"].value > 0.05
-                  or self.sp["mouth"].value > 0.03)
+                  or self.sp["mouth"].value > 0.03
+                  or self._snow_alpha > 0.01 or self._snow_flakes or self._snow_brush)
+        snow_fading = (0.01 < self._snow_alpha < 0.99) or bool(self._snow_brush)
+        fast = fast or snow_fading
         if self.away:
             ms = 250
         elif fast:
@@ -1236,8 +1247,12 @@ class CatWidget(QWidget):
         return ""
 
     def _hover_move(self, pos: QPointF) -> None:
-        """No button held: moving your cursor back and forth over his head pets him."""
+        """No button held: moving your cursor back and forth over his head pets him and brushes snow."""
         prev, self._hover_pos = self._hover_pos, QPointF(pos)
+        if self._snow_cover > 0.02 or self._snow_alpha > 0.02:
+            self._snow_brush.append([pos.x(), pos.y(), 1.0])
+            if len(self._snow_brush) > 36:
+                self._snow_brush = self._snow_brush[-36:]
         if prev is None or self._spot(pos) not in ("head", "nose"):
             return
         self._stroke = min(260.0, self._stroke + min(40.0, math.hypot(pos.x() - prev.x(),
@@ -1445,7 +1460,82 @@ class CatWidget(QWidget):
 
     def set_avatar(self, avatar: str) -> None:
         self.avatar = "spidyy" if str(avatar).lower() == "spidyy" else "nyx"
+        self._snow_seg_cache = None
         self.update()
+
+    def set_winter_enabled(self, on: bool) -> None:
+        self._winter_enabled = bool(on)
+        self.update()
+
+    def set_hud_open(self, open_: bool) -> None:
+        self._hud_open = bool(open_)
+        self.update()
+
+    def _snow_wanted(self) -> bool:
+        return (
+            self._winter_enabled
+            and not self._hud_open
+            and not self.away
+            and self.mode == "rest"
+            and self.state in ("idle", "sleeping")
+        )
+
+    def _update_snow(self, dt: float) -> None:
+        wanted = self._snow_wanted()
+        if wanted:
+            self._snow_alpha = min(1.0, self._snow_alpha + dt * 1.35)
+            rate = 0.28 if self.state == "sleeping" else 0.16
+            self._snow_cover = min(1.0, self._snow_cover + dt * rate)
+        else:
+            self._snow_alpha = max(0.0, self._snow_alpha - dt * 2.5)
+            self._snow_cover = max(0.0, self._snow_cover - dt * 2.5)
+
+        # Decay brush-off points so snow gently re-accumulates after cursor leaves
+        next_brush = []
+        for b in self._snow_brush:
+            b[2] -= dt * 0.45
+            if b[2] > 0.02:
+                next_brush.append(b)
+        self._snow_brush = next_brush
+
+        # Spawn & update falling _Snowflake particles
+        if wanted and len(self._snow_flakes) < 28:
+            self._snow_spawn_in -= dt
+            if self._snow_spawn_in <= 0.0:
+                self._snow_spawn_in = random.uniform(0.08, 0.18)
+                self._snow_flakes.append(
+                    _Snowflake(
+                        x=self.base.x() + random.uniform(-68.0, 68.0) * self.k,
+                        y=max(4.0, self.base.y() - random.uniform(125.0, 145.0) * self.k),
+                        vx=random.uniform(-6.0, 6.0) * self.k,
+                        vy=random.uniform(22.0, 42.0) * self.k,
+                        r=random.uniform(1.3, 2.8) * self.k,
+                        alpha=random.uniform(0.55, 0.95),
+                        phase=random.uniform(0.0, math.tau),
+                    )
+                )
+
+        alive: list[_Snowflake] = []
+        floor_y = self.base.y() + 2.0 * self.k
+        push_r = 28.0 * self.k
+        for f in self._snow_flakes:
+            f.phase += dt * 2.2
+            sway = math.sin(f.phase) * 14.0 * self.k * dt
+            nx = f.x + f.vx * dt + sway
+            ny = f.y + f.vy * dt
+            # Gently push nearby snowflakes aside from cursor / brush points
+            if self._hover_pos is not None:
+                dx = nx - self._hover_pos.x()
+                dy = ny - self._hover_pos.y()
+                d = math.hypot(dx, dy)
+                if 0.5 < d < push_r:
+                    push = (1.0 - d / push_r) * 75.0 * self.k * dt
+                    nx += (dx / d) * push
+                    ny += (dy / d) * push * 0.4
+            if ny < floor_y and (self._snow_alpha > 0.02 or wanted):
+                f.x, f.y = nx, ny
+                alive.append(f)
+        self._snow_flakes = alive
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
@@ -1460,107 +1550,198 @@ class CatWidget(QWidget):
         if teleporting and self._tp == "portal":
             self._paint_portal(p)
         draw_fn = draw_spidyy if self.avatar == "spidyy" else draw_cat
-        if alpha > 0.995 and not (teleporting and (self._tp_dy or self._glitch)):
-            _paws, top = draw_fn(p, self.pose(), self.base, self.k, self.geo)
-        else:   # render once to an image: fades without seams, can be sliced/clipped
+        pose = self.pose()
+        need_cat_img = (
+            (self._snow_alpha > 0.01 and self._snow_cover > 0.01 and self._glitch <= 0.01)
+            or not (alpha > 0.995 and not (teleporting and (self._tp_dy or self._glitch)))
+        )
+        cat_img: QImage | None = None
+        if not need_cat_img:
+            _paws, top = draw_fn(p, pose, self.base, self.k, self.geo)
+        else:   # render once to an offscreen image (reused for snow silhouette & fades)
             dpr = self.devicePixelRatioF()
-            img = QImage(self.size() * dpr, QImage.Format_ARGB32_Premultiplied)
-            img.setDevicePixelRatio(dpr)
-            img.fill(Qt.transparent)
-            ip = QPainter(img)
-            _paws, top = draw_fn(ip, self.pose(), self.base, self.k, self.geo)
+            cat_img = QImage(self.size() * dpr, QImage.Format_ARGB32_Premultiplied)
+            cat_img.setDevicePixelRatio(dpr)
+            cat_img.fill(Qt.transparent)
+            ip = QPainter(cat_img)
+            _paws, top = draw_fn(ip, pose, self.base, self.k, self.geo)
             ip.end()
-            p.save()
-            if self._tp_dy > 0:                       # sinking into the portal
-                p.setClipRect(QRectF(0, 0, self.width(), self.base.y() + 2))
-            p.translate(0, self._tp_dy)
-            p.setOpacity(alpha)
-            if self._glitch > 0.01:                   # horizontal slices jump sideways
-                h, y = self.height(), 0
-                while y < h:
-                    band = random.randint(4, 11)
-                    dx = random.uniform(-1, 1) * 16 * self._glitch
-                    p.drawImage(QRectF(dx, y, self.width(), band), img,
-                                QRectF(0, y * dpr, self.width() * dpr, band * dpr))
-                    y += band
-                p.setOpacity(alpha * 0.6 * self._glitch)
-                p.setPen(QPen(EYE, 1))
-                for _ in range(4):
-                    yy = random.uniform(top.y(), self.base.y())
-                    p.drawLine(QPointF(self.base.x() - 60 * self.k, yy),
-                               QPointF(self.base.x() + 60 * self.k, yy))
+            if alpha > 0.995 and not (teleporting and (self._tp_dy or self._glitch)):
+                p.drawImage(0, 0, cat_img)
             else:
-                p.drawImage(0, 0, img)
-            p.restore()
+                p.save()
+                if self._tp_dy > 0:                       # sinking into the portal
+                    p.setClipRect(QRectF(0, 0, self.width(), self.base.y() + 2))
+                p.translate(0, self._tp_dy)
+                p.setOpacity(alpha)
+                if self._glitch > 0.01:                   # horizontal slices jump sideways
+                    h, y = self.height(), 0
+                    while y < h:
+                        band = random.randint(4, 11)
+                        dx = random.uniform(-1, 1) * 16 * self._glitch
+                        p.drawImage(QRectF(dx, y, self.width(), band), cat_img,
+                                    QRectF(0, y * dpr, self.width() * dpr, band * dpr))
+                        y += band
+                    p.setOpacity(alpha * 0.6 * self._glitch)
+                    p.setPen(QPen(EYE, 1))
+                    for _ in range(4):
+                        yy = random.uniform(top.y(), self.base.y())
+                        p.drawLine(QPointF(self.base.x() - 60 * self.k, yy),
+                                   QPointF(self.base.x() + 60 * self.k, yy))
+                else:
+                    p.drawImage(0, 0, cat_img)
+                p.restore()
         self.head_top = top
         self._paint_scan(p, top)
         self._paint_sparks(p)
         self._paint_notes(p)
-        self._paint_winter_snow(p)
+        if self._snow_alpha > 0.01:
+            if cat_img is not None and self._snow_cover > 0.01:
+                self._paint_snow_coat(p, cat_img, pose)
+            self._paint_snow_flakes(p)
 
-    def _step_winter_snow(self, dt: float) -> None:
-        should_snow = (
-            not self.snow_suppressed
-            and self.state in ("idle", "sleeping")
-            and self.mode == "rest"
+    def _extract_top_segments(self, cat_img: QImage, pose: Pose) -> list[list[tuple[float, float]]]:
+        """Sample offscreen character image top-down to extract continuous top-facing silhouette contours."""
+        key = (
+            self.avatar,
+            round(self.k, 2),
+            round(pose.yaw, 0),
+            round(pose.head_yaw, 0),
+            round(pose.pitch, 0),
+            round(pose.lean, 0),
+            round(pose.stand, 1),
+            round(getattr(pose, "sleep", 0.0), 1),
         )
-        if should_snow:
-            self._snow_alpha = min(1.0, self._snow_alpha + dt * 1.1)
-        else:
-            self._snow_alpha = max(0.0, self._snow_alpha - dt * 2.4)
+        if self._snow_seg_cache == key and self._snow_segs:
+            return self._snow_segs
 
-        hp = self._hover_pos
-        brush_r = 24.0 * self.k
-        for puff in self._snow_puffs:
-            dx, dy, _r, cov = puff
-            px = self.base.x() + dx * self.k
-            py = self.base.y() + dy * self.k
-            if hp is not None and math.hypot(hp.x() - px, hp.y() - py) <= brush_r:
-                # Hovering cursor uncovers snow on that part
-                puff[3] = max(0.0, cov - dt * 6.0)
-            elif should_snow:
-                rate = 0.32 if self.state == "sleeping" else 0.18
-                puff[3] = min(1.0, cov + dt * rate)
+        dpr = cat_img.devicePixelRatioF()
+        pw, ph = cat_img.width(), cat_img.height()
+        step_x = max(2, int(round(3 * dpr)))
+        top_pts: list[tuple[float, float] | None] = []
+        y_limit = int(min(ph, (self.base.y() - 6 * self.k) * dpr))
+
+        for ix in range(0, pw, step_x):
+            found_y = None
+            for iy in range(0, y_limit, max(1, int(round(dpr)))):
+                if (cat_img.pixel(ix, iy) >> 24) & 0xFF > 40:
+                    found_y = iy / dpr
+                    break
+            top_pts.append((ix / dpr, found_y) if found_y is not None else None)
+
+        segs: list[list[tuple[float, float]]] = []
+        cur: list[tuple[float, float]] = []
+        for pt in top_pts:
+            if pt is None:
+                if len(cur) >= 4:
+                    segs.append(cur)
+                cur = []
             else:
-                puff[3] = max(0.0, cov - dt * 2.4)
+                if cur and abs(pt[1] - cur[-1][1]) > 14.0 * self.k:
+                    if len(cur) >= 4:
+                        segs.append(cur)
+                    cur = [pt]
+                else:
+                    cur.append(pt)
+        if len(cur) >= 4:
+            segs.append(cur)
 
-    def _paint_winter_snow(self, p: QPainter) -> None:
-        if self._snow_alpha <= 0.01:
+        self._snow_seg_cache = key
+        self._snow_segs = segs
+        return segs
+
+    def _brush_attenuation(self, x: float, y: float) -> float:
+        """Return 0..1 snow multiplier after subtracting cursor & decaying brush points."""
+        atten = 1.0
+        r = 22.0 * self.k
+        if self._hover_pos is not None:
+            d = math.hypot(x - self._hover_pos.x(), y - self._hover_pos.y())
+            if d < r:
+                atten = min(atten, (d / r) ** 1.8)
+        for bx, by, strength in self._snow_brush:
+            d = math.hypot(x - bx, y - by)
+            if d < r:
+                t = (d / r) ** 1.6
+                atten = min(atten, 1.0 - strength * (1.0 - t))
+        return max(0.0, min(1.0, atten))
+
+    def _paint_snow_coat(self, p: QPainter, cat_img: QImage, pose: Pose) -> None:
+        segs = self._extract_top_segments(cat_img, pose)
+        if not segs:
+            return
+        cov = self._snow_cover * self._snow_alpha
+        p.save()
+        p.setOpacity(max(0.0, min(1.0, self._snow_alpha)))
+        for seg in segs:
+            n = len(seg)
+            top_edge: list[QPointF] = []
+            bot_edge: list[QPointF] = []
+            min_y, max_y = 9999.0, -9999.0
+
+            for i, (x, y) in enumerate(seg):
+                u = i / max(1, n - 1)
+                taper = math.sin(math.pi * u) ** 0.55
+                wave = 1.0 + 0.25 * math.sin(u * 13.0 + x * 0.08) + 0.14 * math.cos(u * 21.0)
+                brush = self._brush_attenuation(x, y)
+                thick = max(0.0, 5.8 * self.k * cov * taper * wave * brush)
+                yt = y - thick * 0.72
+                yb = y + thick * 0.35 + 0.8 * self.k * brush
+                top_edge.append(QPointF(x, yt))
+                bot_edge.append(QPointF(x, yb))
+                min_y = min(min_y, yt)
+                max_y = max(max_y, yb)
+
+            if max_y - min_y < 0.8:
+                continue
+
+            path = QPainterPath()
+            path.moveTo(top_edge[0])
+            for i in range(1, n):
+                prev = top_edge[i - 1]
+                cur = top_edge[i]
+                mid = QPointF((prev.x() + cur.x()) * 0.5, (prev.y() + cur.y()) * 0.5)
+                path.quadTo(prev, mid)
+            path.lineTo(top_edge[-1])
+            for i in range(n - 1, 0, -1):
+                cur = bot_edge[i]
+                prev = bot_edge[i - 1]
+                mid = QPointF((cur.x() + prev.x()) * 0.5, (cur.y() + prev.y()) * 0.5)
+                path.quadTo(cur, mid)
+            path.closeSubpath()
+
+            # Contact shadow underneath snow drift
+            p.save()
+            p.translate(0, 1.4 * self.k)
+            p.setBrush(QColor(15, 23, 42, int(75 * cov)))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawPath(path)
+            p.restore()
+
+            # 3D vertical snow gradient (#ffffff crest -> #f0f6fd mid -> #cadaec cool underside)
+            grad = QLinearGradient(QPointF(0, min_y), QPointF(0, max_y))
+            grad.setColorAt(0.0, QColor("#ffffff"))
+            grad.setColorAt(0.55, QColor("#f0f6fd"))
+            grad.setColorAt(1.0, QColor("#cadaec"))
+            p.setBrush(grad)
+            p.setPen(QPen(QColor(148, 163, 184, 110), 0.7 * self.k))
+            p.drawPath(path)
+        p.restore()
+
+    def _paint_snow_flakes(self, p: QPainter) -> None:
+        if not self._snow_flakes:
             return
         p.save()
         p.setPen(Qt.PenStyle.NoPen)
-
-        # Accumulated snow puffs on Spidyy/Nyx (uncovered wherever cursor hovers)
-        for dx, dy, r_base, cov in self._snow_puffs:
-            eff = cov * self._snow_alpha
-            if eff <= 0.04:
-                continue
-            sx = self.base.x() + dx * self.k
-            sy = self.base.y() + dy * self.k
-            rad = r_base * self.k * (0.55 + 0.45 * eff)
-            a = int(215 * eff)
-            p.setBrush(QColor(51, 65, 85, int(a * 0.42)))
-            p.drawEllipse(QPointF(sx, sy), rad + 0.9 * self.k, rad * 0.72 + 0.9 * self.k)
-            p.setBrush(QColor(240, 249, 255, a))
-            p.drawEllipse(QPointF(sx, sy), rad, rad * 0.68)
-
-        # Gentle falling winter snowflakes
-        ph = self._breath_ph
-        for i in range(18):
-            speed = 0.24 + (i % 5) * 0.06
-            prog = (ph * speed + i * 0.19) % 1.0
-            fx = self.base.x() + (math.sin(i * 2.3 + ph * 0.55) * 48.0 + ((i * 29) % 90 - 45) * 0.55) * self.k
-            fy = self.base.y() - 122.0 * self.k + prog * 126.0 * self.k
-            fade = math.sin(prog * math.pi)
-            a = int(205 * fade * self._snow_alpha)
+        floor_y = self.base.y() + 2.0 * self.k
+        for f in self._snow_flakes:
+            dist_floor = max(0.0, min(1.0, (floor_y - f.y) / (26.0 * self.k)))
+            a = int(235 * f.alpha * self._snow_alpha * dist_floor)
             if a <= 3:
                 continue
-            r = (1.5 + (i % 3) * 0.75) * self.k
-            p.setBrush(QColor(51, 65, 85, int(a * 0.5)))
-            p.drawEllipse(QPointF(fx, fy), r + 0.8 * self.k, r + 0.8 * self.k)
-            p.setBrush(QColor(224, 242, 254, a))
-            p.drawEllipse(QPointF(fx, fy), r, r)
-
+            p.setBrush(QColor(51, 65, 85, int(a * 0.45)))
+            p.drawEllipse(QPointF(f.x, f.y), f.r + 0.7 * self.k, f.r + 0.7 * self.k)
+            p.setBrush(QColor(240, 249, 255, a))
+            p.drawEllipse(QPointF(f.x, f.y), f.r, f.r)
         p.restore()
 
     def _paint_portal(self, p: QPainter) -> None:

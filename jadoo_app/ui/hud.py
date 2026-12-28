@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import html
 import math
+import random
 import textwrap
 import threading
 
 from PySide6.QtCore import (QEasingCurve, QElapsedTimer, QEvent, QPoint, QPointF,
                             QRectF, QVariantAnimation, Qt, QTimer, Signal)
-from PySide6.QtGui import (QColor, QFont, QGuiApplication, QKeySequence, QPainter, QPainterPath, QPen,
+from PySide6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QKeySequence,
+                           QLinearGradient, QPainter, QPainterPath, QPen,
                            QRadialGradient)
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QGraphicsOpacityEffect,
                                QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider,
@@ -1352,6 +1354,7 @@ class SettingsPage(QWidget):
         jadoo.add(self._toggle("wander", "Wander around"))
         jadoo.add(self._toggle("dnd_fullscreen", "Hide in fullscreen"))
         jadoo.add(self._toggle("morning_briefing", "Daily briefing"))
+        jadoo.add(self._toggle("winter_effect", "Winter snow"))
 
         priv = Card()
         priv.add(self._toggle("learn_enabled", "Learn from chats"))
@@ -2026,6 +2029,11 @@ class Hud(QWidget):
         self.fade = QGraphicsOpacityEffect(self.stack)
         self.fade.setOpacity(0.0)
         self.stack.setGraphicsEffect(self.fade)
+        self._hud_snow_alpha = 0.0
+        self._hud_snow_cover = 0.0
+        self._hud_snow_brush: list[list[float]] = []
+        self._hud_snowflakes: list[list[float]] = []
+        self._hud_snow_spawn = 0.0
 
         # wiring
         self.bubble.clicked.connect(lambda: self.open("chat"))
@@ -2247,20 +2255,182 @@ class Hud(QWidget):
         self.stack.move(int(r.x()), int(r.y()))
         self.follow()
         if not self.page and self.alpha.value < 0.02:
+            self._hud_snow_alpha = 0.0
+            self._hud_snow_cover = 0.0
+            self._hud_snow_brush.clear()
+            self._hud_snowflakes.clear()
             self._frame.stop()
             self.hide()
             return
+        self._step_hud_snow(dt, r, settled)
         # 60 fps while morphing, 30 once settled; and nothing is repainted
         # unless the panel actually looks different from the last frame
         moving = abs(self.w.vel) + abs(self.h.vel) > 4 or abs(self.alpha.vel) > 0.05
-        want = 16 if moving else 33
+        snow_anim = (
+            self._hud_snow_alpha > 0.01
+            or self._hud_snow_cover > 0.01
+            or bool(self._hud_snowflakes)
+            or bool(self._hud_snow_brush)
+        )
+        want = 16 if (moving or bool(self._hud_snow_brush)) else 33
         if self._frame.interval() != want:
             self._frame.setInterval(want)
+        snow_look = (
+            (
+                round(self._hud_snow_alpha, 2),
+                round(self._hud_snow_cover, 2),
+                round(self._t, 1) if snow_anim else 0.0,
+                len(self._hud_snowflakes),
+                len(self._hud_snow_brush),
+            )
+            if snow_anim
+            else None
+        )
         look = (round(self.w.value, 1), round(self.h.value, 1), round(self.alpha.value, 3),
-                self.mapFromGlobal(self.cat.head_anchor()).x(), self.below, self.page)
+                self.mapFromGlobal(self.cat.head_anchor()).x(), self.below, self.page, snow_look)
         if look != self._look:
             self._look = look
             self.update()
+
+    def _step_hud_snow(self, dt: float, r: QRectF, settled: bool) -> None:
+        wanted = bool(getattr(self.s, "winter_effect", True)) and self.is_open() and settled
+        if wanted:
+            self._hud_snow_alpha = min(1.0, self._hud_snow_alpha + dt * 1.4)
+            self._hud_snow_cover = min(1.0, self._hud_snow_cover + dt * 0.42)
+        else:
+            self._hud_snow_alpha = max(0.0, self._hud_snow_alpha - dt * 2.2)
+            self._hud_snow_cover = max(0.0, self._hud_snow_cover - dt * 1.8)
+
+        # Decay cursor brush-off points
+        kept_brush: list[list[float]] = []
+        for pt in self._hud_snow_brush:
+            pt[2] = max(0.0, pt[2] - dt * 0.55)
+            if pt[2] > 0.03:
+                kept_brush.append(pt)
+        self._hud_snow_brush = kept_brush
+
+        # Record cursor hover along the top edge of the panel to melt/uncover snow
+        if (self._hud_snow_alpha > 0.01 or self._hud_snow_cover > 0.01) and r.width() > 30:
+            local = self.mapFromGlobal(QCursor.pos())
+            if (r.left() - 28 <= local.x() <= r.right() + 28
+                    and r.top() - 32 <= local.y() <= r.top() + 34):
+                lx, ly = float(local.x()), float(local.y())
+                merged = False
+                for pt in self._hud_snow_brush:
+                    if (pt[0] - lx) ** 2 + (pt[1] - ly) ** 2 < 225.0:
+                        pt[0] = lx
+                        pt[1] = ly
+                        pt[2] = 1.0
+                        merged = True
+                        break
+                if not merged:
+                    self._hud_snow_brush.append([lx, ly, 1.0])
+                    if len(self._hud_snow_brush) > 20:
+                        self._hud_snow_brush.pop(0)
+
+        # Spawn & advance tiny drifting flakes above the panel top edge
+        if wanted and r.width() > 40:
+            self._hud_snow_spawn += dt
+            if self._hud_snow_spawn >= 0.16 and len(self._hud_snowflakes) < 18:
+                self._hud_snow_spawn = 0.0
+                self._hud_snowflakes.append([
+                    random.uniform(r.left() + 12.0, r.right() - 12.0),  # x
+                    r.top() - random.uniform(22.0, 42.0),               # y
+                    random.uniform(14.0, 26.0),                         # vy
+                    random.uniform(0.0, math.tau),                      # phase
+                    random.uniform(1.2, 2.3),                           # radius
+                    random.uniform(0.55, 0.92),                         # alpha
+                ])
+        else:
+            self._hud_snow_spawn = 0.0
+
+        kept_flakes: list[list[float]] = []
+        top_y = r.top() + 2.0
+        for fl in self._hud_snowflakes:
+            fl[1] += fl[2] * dt
+            fl[0] += math.sin(self._t * 1.9 + fl[3]) * 9.0 * dt
+            for bx, by, bs in self._hud_snow_brush:
+                dx, dy = fl[0] - bx, fl[1] - by
+                if dx * dx + dy * dy < 900.0 and bs > 0.1:
+                    fl[0] += (1.0 if dx >= 0 else -1.0) * 32.0 * dt * bs
+            if fl[1] <= top_y and (wanted or self._hud_snow_alpha > 0.02):
+                kept_flakes.append(fl)
+        self._hud_snowflakes = kept_flakes
+
+    def _hud_snow_brush_at(self, x: float, y: float) -> float:
+        att = 1.0
+        for bx, by, bs in self._hud_snow_brush:
+            d = math.hypot(x - bx, y - by)
+            if d < 28.0:
+                k = max(0.0, min(1.0, (d - 6.0) / 22.0))
+                att = min(att, 1.0 - bs * (1.0 - k))
+        return max(0.0, att)
+
+    def _paint_hud_snow(self, p: QPainter, r: QRectF) -> None:
+        if self._hud_snow_alpha <= 0.01 and not self._hud_snowflakes:
+            return
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        alpha = max(0.0, min(1.0, self._hud_snow_alpha * max(0.0, min(1.0, self.alpha.value))))
+
+        # 1) Organic tapered 3D snow drift along the top edge of the HUD
+        if self._hud_snow_cover > 0.01 and alpha > 0.01 and r.width() > 60:
+            x0 = r.left() + 18.0
+            x1 = r.right() - 18.0
+            y_base = r.top() + 0.5
+            steps = 36
+            top_pts: list[QPointF] = []
+            bot_pts: list[QPointF] = []
+            for i in range(steps + 1):
+                u = i / steps
+                x = x0 + (x1 - x0) * u
+                taper = math.sin(math.pi * u) ** 0.55
+                wave = (
+                    0.72
+                    + 0.18 * math.sin(u * 13.0 + 0.6)
+                    + 0.10 * math.cos(u * 23.0 + 1.4)
+                )
+                att = self._hud_snow_brush_at(x, y_base)
+                thick = (2.2 + 5.8 * self._hud_snow_cover) * taper * wave * att
+                top_pts.append(QPointF(x, y_base - thick))
+                bot_pts.append(QPointF(x, y_base + min(1.6, thick * 0.25)))
+
+            drift = QPainterPath()
+            drift.moveTo(top_pts[0])
+            for i in range(len(top_pts) - 1):
+                mid = (top_pts[i] + top_pts[i + 1]) * 0.5
+                drift.quadTo(top_pts[i], mid)
+            drift.lineTo(top_pts[-1])
+            for pt in reversed(bot_pts):
+                drift.lineTo(pt)
+            drift.closeSubpath()
+
+            # Subtle contact shadow on the panel top edge
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(8, 12, 20, int(70 * alpha * self._hud_snow_cover)))
+            p.drawPath(drift.translated(0.0, 1.8))
+
+            # 3D snow gradient (#ffffff crest -> #f0f6fd mid -> #cadaec cool underside)
+            grad = QLinearGradient(0.0, y_base - 9.0, 0.0, y_base + 2.0)
+            grad.setColorAt(0.0, QColor(255, 255, 255, int(248 * alpha)))
+            grad.setColorAt(0.55, QColor(240, 246, 253, int(242 * alpha)))
+            grad.setColorAt(1.0, QColor(202, 218, 236, int(235 * alpha)))
+            p.setBrush(grad)
+            p.drawPath(drift)
+
+        # 2) Tiny drifting flakes above the panel top edge
+        if self._hud_snowflakes:
+            fade = alpha if self._hud_snow_alpha > 0.01 else max(0.0, min(1.0, self.alpha.value))
+            p.setPen(Qt.NoPen)
+            for x, y, _vy, _ph, rad, fa in self._hud_snowflakes:
+                dist = max(0.0, r.top() - y)
+                edge_fade = min(1.0, dist / 6.0) if dist < 6.0 else 1.0
+                a = int(255 * fa * fade * edge_fade)
+                if a <= 2:
+                    continue
+                p.setBrush(QColor(244, 249, 255, a))
+                p.drawEllipse(QPointF(x, y), rad, rad)
+        p.restore()
 
     def paintEvent(self, _e) -> None:
         a = max(0.0, min(1.0, self.alpha.value))
@@ -2288,6 +2458,7 @@ class Hud(QWidget):
         tri.closeSubpath()
         shape = path.united(tri)
         theme.paint_matte(p, shape)
+        self._paint_hud_snow(p, r)
 
         if self.page == "confirm":               # asking before something risky: a still red edge
             p.setBrush(Qt.NoBrush)
