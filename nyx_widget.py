@@ -1,5 +1,6 @@
 ﻿import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -7,6 +8,11 @@ import sys
 import threading
 import wave
 from pathlib import Path
+
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 import sounddevice as sd
 import keyboard
