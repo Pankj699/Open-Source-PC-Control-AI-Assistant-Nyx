@@ -1385,8 +1385,29 @@ class SettingsPage(QWidget):
         self.hotkey_note.setVisible(False)
         keys.add(self.hotkey_note)
 
+        tab_card = Card()
+        self.tab_mode_pick = Segmented(
+            [("both", "Mouse + Keys"), ("keyboard", "Keys only"), ("mouse", "Mouse only")],
+            getattr(self.s, "tablet_control_mode", "both"),
+            small=True,
+        )
+        self.tab_mode_pick.changed.connect(lambda v: self._set("tablet_control_mode", v))
+        tab_card.add(_row("When switched", self.tab_mode_pick))
+
+        self.tab_sens = QSlider(Qt.Horizontal)
+        self.tab_sens.setRange(20, 200)
+        self.tab_sens.setSingleStep(5)
+        self.tab_sens.setFixedWidth(120)
+        self.tab_sens.setCursor(Qt.PointingHandCursor)
+        self.tab_sens.setValue(int(round(float(getattr(self.s, "tablet_sensitivity", 0.6)) * 100)))
+        self.tab_sens.setStyleSheet(self.scale.styleSheet())
+        self.tab_sens.sliderReleased.connect(lambda: self._set("tablet_sensitivity", self.tab_sens.value() / 100))
+        self.tab_sens.valueChanged.connect(
+            lambda v: None if self.tab_sens.isSliderDown() else self._set("tablet_sensitivity", v / 100))
+        tab_card.add(_row("Mouse speed", self.tab_sens))
+
         for title, card in (("YOU", you), (self.s.cat_name.upper(), jadoo), ("PRIVACY", priv),
-                            ("SHORTCUTS", keys)):
+                            ("SHORTCUTS", keys), ("CONNECTED TABLET", tab_card)):
             lay.addWidget(_section(title))
             lay.addWidget(card)
         lay.addStretch()
@@ -2643,9 +2664,10 @@ class TabletModePill(QWidget):
         lay.addWidget(self._label)
         lay.addWidget(self._btn)
 
-    def show_for(self, device: str, hotkey: str) -> None:
+    def show_for(self, device: str, hotkey: str, mode: str = "both") -> None:
         hk_disp = (hotkey or "ctrl+alt+t").upper().replace("+", " + ")
-        self._label.setText(f"⌨🖱 Tablet Control ON  •  {hk_disp}")
+        tag = {"both": "⌨🖱 Tablet Control ON", "keyboard": "⌨ Tablet Keys ON", "mouse": "🖱 Tablet Mouse ON"}.get(mode, "⌨🖱 Tablet Control ON")
+        self._label.setText(f"{tag}  •  {hk_disp}")
         self.adjustSize()
         scr = QGuiApplication.primaryScreen().availableGeometry()
         self.move(scr.center().x() - self.width() // 2, scr.top() + 14)
@@ -2667,6 +2689,7 @@ class TabletTouchOverlay(QWidget):
     """Translucent fullscreen capture surface forwarding relative HID mouse to Android tablet."""
 
     mouse_uhid_requested = Signal(int, int, int, int)  # dx, dy, buttons, wheel
+    mouse_scroll_requested = Signal(float)
     keyevent_requested = Signal(int)
 
     def __init__(self):
@@ -2678,17 +2701,27 @@ class TabletTouchOverlay(QWidget):
         self.setCursor(Qt.BlankCursor)
         self._tab_w = 1920
         self._tab_h = 1200
+        self._sensitivity = 0.6
         self._buttons = 0
         self._last_pos: QPoint | None = None
         self._ignoring_warp = False
+        self._acc_dx = 0.0
+        self._acc_dy = 0.0
+        self._rem_x = 0.0
+        self._rem_y = 0.0
+        self._last_send_t = 0.0
         self._ripple_pos: QPoint | None = None
         self._ripple_alpha = 0.0
         self._ripple_timer = QTimer(self, interval=30, timeout=self._step_ripple)
 
-    def show_for(self, tab_w: int, tab_h: int) -> None:
+    def show_for(self, tab_w: int, tab_h: int, sensitivity: float = 0.6) -> None:
         self._tab_w = max(320, int(tab_w))
         self._tab_h = max(320, int(tab_h))
+        self._sensitivity = max(0.2, min(2.0, float(sensitivity)))
         self._buttons = 0
+        self._acc_dx = self._acc_dy = 0.0
+        self._rem_x = self._rem_y = 0.0
+        self._last_send_t = 0.0
         scr = QGuiApplication.primaryScreen().geometry()
         self.setGeometry(scr)
         self.show()
@@ -2730,8 +2763,19 @@ class TabletTouchOverlay(QWidget):
         dx = pos.x() - self._last_pos.x()
         dy = pos.y() - self._last_pos.y()
         self._last_pos = pos
-        if dx != 0 or dy != 0:
-            self.mouse_uhid_requested.emit(dx, dy, self._buttons, 0)
+        self._acc_dx += dx * self._sensitivity
+        self._acc_dy += dy * self._sensitivity
+        now = time.monotonic()
+        if now - self._last_send_t >= 0.016:
+            self._last_send_t = now
+            tx = int(self._acc_dx + self._rem_x)
+            ty = int(self._acc_dy + self._rem_y)
+            self._rem_x = (self._acc_dx + self._rem_x) - tx
+            self._rem_y = (self._acc_dy + self._rem_y) - ty
+            self._acc_dx = 0.0
+            self._acc_dy = 0.0
+            if tx != 0 or ty != 0:
+                self.mouse_uhid_requested.emit(tx, ty, self._buttons, 0)
         # Re-center if near screen edges (except top-center Switch to PC pill area)
         in_top_pill = (abs(pos.x() - self.width() // 2) < 220 and pos.y() < 75)
         if not in_top_pill and (pos.x() < 60 or pos.x() > self.width() - 60 or pos.y() < 60 or pos.y() > self.height() - 60):
@@ -2766,7 +2810,7 @@ class TabletTouchOverlay(QWidget):
         dy = e.angleDelta().y()
         if dy == 0:
             return
-        self.mouse_uhid_requested.emit(0, 0, self._buttons, 2 if dy > 0 else -2)
+        self.mouse_scroll_requested.emit(dy / 120.0)
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)

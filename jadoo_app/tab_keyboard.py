@@ -184,8 +184,12 @@ class TabletKeyboardBridge:
         self._ctrl_sock: socket.socket | None = None
         self._vid_thread: threading.Thread | None = None
         self._use_scrcpy = False
+        self._capture_keyboard = True
+        self._capture_mouse = True
         self._tab_w = 1920
         self._tab_h = 1200
+        self._cur_x = 960
+        self._cur_y = 600
         self._adb = "adb"
         self._mods: set[str] = set()
         self._toggle_mods: frozenset[str] = frozenset({"ctrl", "alt"})
@@ -204,6 +208,8 @@ class TabletKeyboardBridge:
         on_toggle_requested: Callable[[], None],
         adb_path: str = "",
         on_error: Callable[[str], None] | None = None,
+        capture_keyboard: bool = True,
+        capture_mouse: bool = True,
     ) -> tuple[bool, str]:
         if self._active:
             return True, "Already active"
@@ -214,6 +220,8 @@ class TabletKeyboardBridge:
         import keyboard
 
         self._adb = resolve_adb(adb_path)
+        self._capture_keyboard = bool(capture_keyboard)
+        self._capture_mouse = bool(capture_mouse)
         self._toggle_mods, self._toggle_key = _parse_hotkey(toggle_hotkey)
         self._on_toggle = on_toggle_requested
         self._on_error = on_error
@@ -228,11 +236,12 @@ class TabletKeyboardBridge:
         self._worker = threading.Thread(target=self._worker_loop, daemon=True, name="TabletKeyboardADB")
         self._worker.start()
 
-        try:
-            self._hook = keyboard.hook(self._on_key_event, suppress=True)
-        except Exception as e:
-            self.stop()
-            return False, f"Could not hook PC keyboard: {e}"
+        if self._capture_keyboard:
+            try:
+                self._hook = keyboard.hook(self._on_key_event, suppress=True)
+            except Exception as e:
+                self.stop()
+                return False, f"Could not hook PC keyboard: {e}"
 
         return True, info
 
@@ -248,7 +257,7 @@ class TabletKeyboardBridge:
         self._mods.clear()
         self._q.put(None)
         if self._ctrl_sock is not None:
-            if self._use_scrcpy:
+            if self._use_scrcpy and self._capture_mouse:
                 try:
                     # UHID_DESTROY (type=14, id=1) so Android removes the virtual mouse cursor
                     self._ctrl_sock.sendall(struct.pack(">BH", 14, _UHID_MOUSE_ID))
@@ -308,17 +317,9 @@ class TabletKeyboardBridge:
         if self._active:
             self._q.put(("mouse_uhid", (int(dx), int(dy), int(buttons), int(wheel))))
 
-    def send_mouse_down(self, x: int, y: int) -> None:
+    def send_mouse_scroll(self, delta_steps: float) -> None:
         if self._active:
-            self._q.put(("mouse_down", (int(x), int(y))))
-
-    def send_mouse_up(self, x: int, y: int) -> None:
-        if self._active:
-            self._q.put(("mouse_up", (int(x), int(y))))
-
-    def send_mouse_scroll(self, x: int, y: int, vscroll: float) -> None:
-        if self._active:
-            self._q.put(("mouse_scroll", (int(x), int(y), float(vscroll))))
+            self._q.put(("mouse_scroll", float(delta_steps)))
 
     def _on_key_event(self, event) -> bool:
         if not self._active:
@@ -410,23 +411,6 @@ class TabletKeyboardBridge:
         if self._active:
             self._q.put(("keyevent", int(keycode)))
 
-    def send_mouse_uhid(self, dx: int, dy: int, buttons: int = 0, wheel: int = 0) -> None:
-        if self._active:
-            self._q.put(("mouse_uhid", (int(dx), int(dy), int(buttons), int(wheel))))
-
-    def send_mouse_down(self, x: int, y: int) -> None:
-        if self._active:
-            self._q.put(("mouse_down", (int(x), int(y))))
-
-    def send_mouse_up(self, x: int, y: int) -> None:
-        if self._active:
-            self._q.put(("mouse_up", (int(x), int(y))))
-
-    def send_mouse_scroll(self, x: int, y: int, vscroll: float) -> None:
-        if self._active:
-            self._q.put(("mouse_scroll", (int(x), int(y), float(vscroll))))
-        return False
-
     def _start_scrcpy(self) -> bool:
         if not SCRCPY_SERVER_LOCAL.exists():
             return False
@@ -468,11 +452,14 @@ class TabletKeyboardBridge:
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self._ctrl_sock = s
             self._tab_w, self._tab_h = get_tablet_screen_size(self._adb)
-            # Register real UHID mouse device so Android displays the native arrow cursor
-            create_pkt = struct.pack(">BHHHBH", 12, _UHID_MOUSE_ID, 0, 0, 0, len(_UHID_MOUSE_DESC)) + _UHID_MOUSE_DESC
-            s.sendall(create_pkt)
-            # Send a tiny initial move so Android activates the cursor immediately
-            s.sendall(struct.pack(">BHHBbbb", 13, _UHID_MOUSE_ID, 4, 0, 1, 1, 0))
+            self._cur_x = self._tab_w // 2
+            self._cur_y = self._tab_h // 2
+            if self._capture_mouse:
+                # Register real UHID mouse device so Android displays the native arrow cursor
+                create_pkt = struct.pack(">BHHHBH", 12, _UHID_MOUSE_ID, 0, 0, 0, len(_UHID_MOUSE_DESC)) + _UHID_MOUSE_DESC
+                s.sendall(create_pkt)
+                # Send a tiny initial move so Android activates the cursor immediately
+                s.sendall(struct.pack(">BHHBbbb", 13, _UHID_MOUSE_ID, 4, 0, 1, 1, 0))
             self._use_scrcpy = True
             return True
         except Exception:
@@ -574,6 +561,8 @@ class TabletKeyboardBridge:
                 return
             if kind == "mouse_uhid":
                 dx, dy, btns, wh = val  # type: ignore[misc]
+                self._cur_x = max(0, min(self._tab_w - 1, self._cur_x + int(dx)))
+                self._cur_y = max(0, min(self._tab_h - 1, self._cur_y + int(dy)))
                 wh_c = max(-127, min(127, int(wh)))
                 rx, ry = int(dx), int(dy)
                 while True:
@@ -585,6 +574,13 @@ class TabletKeyboardBridge:
                     wh_c = 0
                     if rx == 0 and ry == 0:
                         break
+                return
+            if kind == "mouse_scroll":
+                steps = float(val)  # positive = scroll up, negative = scroll down
+                vs = max(-32767, min(32767, int(steps * 16384)))
+                self._send_scrcpy_pkt(
+                    struct.pack(">BiiHHhhi", 3, self._cur_x, self._cur_y, self._tab_w, self._tab_h, 0, vs, 0)
+                )
                 return
 
         # Fallback: adb shell pipe

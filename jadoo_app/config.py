@@ -92,7 +92,9 @@ class Settings:
     hotkey_chat: str = "ctrl+alt+k"
     hotkey_voice: str = "ctrl+alt+space"
     hotkey_quick: str = "ctrl+alt+q"  # select text anywhere -> quick actions
-    hotkey_tablet: str = "ctrl+alt+t" # switch PC keyboard to connected ADB tablet
+    hotkey_tablet: str = "ctrl+alt+t" # switch PC keyboard/mouse to connected ADB tablet
+    tablet_control_mode: str = "both" # both | keyboard | mouse
+    tablet_sensitivity: float = 0.6   # 0.2 .. 2.0 mouse speed multiplier
     translate_to: str = "English"
     language: str = "English"         # English | Filipino | Taglish (his replies and lines)
 

@@ -193,6 +193,10 @@ def sync_nyx_to_jadoo_settings(cfg: dict) -> Settings:
         s.hotkey_quick = cfg["hotkey_quick"]
     if cfg.get("hotkey_tablet"):
         s.hotkey_tablet = cfg["hotkey_tablet"]
+    if cfg.get("tablet_control_mode") in ("both", "keyboard", "mouse"):
+        s.tablet_control_mode = cfg["tablet_control_mode"]
+    if cfg.get("tablet_sensitivity") is not None:
+        s.tablet_sensitivity = max(0.2, min(2.0, float(cfg["tablet_sensitivity"])))
     s.mcp_url = cfg.get("superworks_mcp_url", "")
     s.mcp_key = cfg.get("superworks_api_key", "")
     s.onboarded = True
@@ -232,6 +236,8 @@ def sync_jadoo_settings_to_nyx(s: Settings) -> None:
     cfg["hotkey_voice"] = s.hotkey_voice
     cfg["hotkey_quick"] = s.hotkey_quick
     cfg["hotkey_tablet"] = s.hotkey_tablet
+    cfg["tablet_control_mode"] = getattr(s, "tablet_control_mode", "both")
+    cfg["tablet_sensitivity"] = float(getattr(s, "tablet_sensitivity", 0.6))
     if s.mcp_url:
         cfg["superworks_mcp_url"] = s.mcp_url
     if s.mcp_key:
@@ -262,6 +268,7 @@ class NyxController(QObject):
         self.tab_kb = TabletKeyboardBridge()
         self.tab_overlay = TabletTouchOverlay()
         self.tab_overlay.mouse_uhid_requested.connect(self.tab_kb.send_mouse_uhid)
+        self.tab_overlay.mouse_scroll_requested.connect(self.tab_kb.send_mouse_scroll)
         self.tab_overlay.keyevent_requested.connect(self.tab_kb.send_keyevent)
         self.tab_pill = TabletModePill()
         self.tab_pill.switch_to_pc.connect(self.toggle_tablet_keyboard)
@@ -415,24 +422,35 @@ class NyxController(QObject):
             if self.tab_kb.active:
                 return
             self.hud.close_panel()
-            self._clear_hotkeys()
+            mode = getattr(self.settings, "tablet_control_mode", "both")
+            if mode not in ("both", "keyboard", "mouse"):
+                mode = "both"
+            cap_kb = mode in ("both", "keyboard")
+            cap_mouse = mode in ("both", "mouse")
+            if cap_kb:
+                self._clear_hotkeys()
             hk = getattr(self.settings, "hotkey_tablet", "ctrl+alt+t") or "ctrl+alt+t"
             adb_path = getattr(self.settings, "adb_path", "")
             ok, info = self.tab_kb.start(
                 hk,
                 on_toggle_requested=lambda: self._hotkey_fired.emit("tablet"),
                 adb_path=adb_path,
+                capture_keyboard=cap_kb,
+                capture_mouse=cap_mouse,
             )
             if not ok:
                 self._register_hotkeys()
                 self.hud.say(info, seconds=4.0)
                 return
-            tab_w, tab_h = get_tablet_screen_size(adb_path)
-            self.tab_overlay.show_for(tab_w, tab_h)
-            self.tab_pill.show_for(info, hk)
+            if cap_mouse:
+                tab_w, tab_h = get_tablet_screen_size(adb_path)
+                sens = float(getattr(self.settings, "tablet_sensitivity", 0.6))
+                self.tab_overlay.show_for(tab_w, tab_h, sensitivity=sens)
+            self.tab_pill.show_for(info, hk, mode=mode)
             _play_chime(988, 100)
             hk_disp = hk.upper().replace("+", " + ")
-            self.hud.say(f"Keyboard & mouse connected to tablet ({info}, {tab_w}x{tab_h}). Press {hk_disp} to switch back to PC.", seconds=4.0)
+            what = {"both": "Keyboard & mouse", "keyboard": "Keyboard", "mouse": "Mouse"}.get(mode, "Keyboard & mouse")
+            self.hud.say(f"{what} connected to tablet ({info}). Press {hk_disp} to switch back to PC.", seconds=4.0)
         else:
             if not self.tab_kb.active:
                 self.tab_overlay.hide()
