@@ -2666,7 +2666,7 @@ class TabletModePill(QWidget):
 class TabletTouchOverlay(QWidget):
     """Translucent fullscreen capture surface mapping PC mouse -> Android tablet mouse."""
 
-    mouse_move_requested = Signal(int, int)
+    mouse_move_requested = Signal(int, int, bool)
     mouse_down_requested = Signal(int, int)
     mouse_up_requested = Signal(int, int)
     mouse_scroll_requested = Signal(int, int, float)
@@ -2681,6 +2681,7 @@ class TabletTouchOverlay(QWidget):
         self.setCursor(Qt.BlankCursor)
         self._tab_w = 1920
         self._tab_h = 1200
+        self._pressed = False
         self._last_move_t = 0.0
         self._ripple_pos: QPoint | None = None
         self._ripple_alpha = 0.0
@@ -2717,15 +2718,16 @@ class TabletTouchOverlay(QWidget):
 
     def mouseMoveEvent(self, e) -> None:
         now = time.monotonic()
-        if now - self._last_move_t < 0.025:
+        if now - self._last_move_t < 0.008:
             return
         self._last_move_t = now
         tx, ty = self._to_tablet(e.position().toPoint())
-        self.mouse_move_requested.emit(tx, ty)
+        self.mouse_move_requested.emit(tx, ty, self._pressed)
 
     def mousePressEvent(self, e) -> None:
         pos = e.position().toPoint()
         if e.button() == Qt.LeftButton:
+            self._pressed = True
             self._trigger_ripple(pos)
             tx, ty = self._to_tablet(pos)
             self.mouse_down_requested.emit(tx, ty)
@@ -2739,6 +2741,7 @@ class TabletTouchOverlay(QWidget):
     def mouseReleaseEvent(self, e) -> None:
         if e.button() != Qt.LeftButton:
             return
+        self._pressed = False
         pos = e.position().toPoint()
         tx, ty = self._to_tablet(pos)
         self.mouse_up_requested.emit(tx, ty)

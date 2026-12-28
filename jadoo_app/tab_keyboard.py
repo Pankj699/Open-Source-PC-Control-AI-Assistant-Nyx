@@ -13,6 +13,8 @@ from pathlib import Path
 import queue
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -20,6 +22,9 @@ import time
 from typing import Callable
 
 IS_WIN = sys.platform == "win32"
+SCRCPY_SERVER_LOCAL = Path(__file__).resolve().parent.parent / "assets" / "scrcpy-server.jar"
+SCRCPY_SERVER_REMOTE = "/data/local/tmp/scrcpy-server.jar"
+SCRCPY_PORT = 27183
 
 _SPECIAL_KEYCODES: dict[str, int] = {
     "enter": 66,
@@ -164,6 +169,13 @@ class TabletKeyboardBridge:
         self._q: queue.Queue[tuple[str, object] | None] = queue.Queue()
         self._worker: threading.Thread | None = None
         self._proc: subprocess.Popen | None = None
+        self._scrcpy_proc: subprocess.Popen | None = None
+        self._vid_sock: socket.socket | None = None
+        self._ctrl_sock: socket.socket | None = None
+        self._vid_thread: threading.Thread | None = None
+        self._use_scrcpy = False
+        self._tab_w = 1920
+        self._tab_h = 1200
         self._adb = "adb"
         self._mods: set[str] = set()
         self._toggle_mods: frozenset[str] = frozenset({"ctrl", "alt"})
@@ -225,6 +237,32 @@ class TabletKeyboardBridge:
             self._hook = None
         self._mods.clear()
         self._q.put(None)
+        if self._ctrl_sock is not None:
+            try:
+                self._ctrl_sock.close()
+            except Exception:
+                pass
+            self._ctrl_sock = None
+        if self._vid_sock is not None:
+            try:
+                self._vid_sock.close()
+            except Exception:
+                pass
+            self._vid_sock = None
+        if self._scrcpy_proc is not None:
+            try:
+                self._scrcpy_proc.terminate()
+            except Exception:
+                pass
+            self._scrcpy_proc = None
+        if self._use_scrcpy:
+            flags = subprocess.CREATE_NO_WINDOW if IS_WIN else 0
+            try:
+                subprocess.run([self._adb, "forward", "--remove", f"tcp:{SCRCPY_PORT}"],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=2, creationflags=flags)
+            except Exception:
+                pass
+            self._use_scrcpy = False
         if self._proc is not None:
             try:
                 if self._proc.stdin:
@@ -250,9 +288,9 @@ class TabletKeyboardBridge:
         if self._active:
             self._q.put(("keyevent", int(keycode)))
 
-    def send_mouse_move(self, x: int, y: int) -> None:
+    def send_mouse_move(self, x: int, y: int, pressed: bool = False) -> None:
         if self._active:
-            self._q.put(("mouse_move", (int(x), int(y))))
+            self._q.put(("mouse_move", (int(x), int(y), bool(pressed))))
 
     def send_mouse_down(self, x: int, y: int) -> None:
         if self._active:
@@ -356,9 +394,9 @@ class TabletKeyboardBridge:
         if self._active:
             self._q.put(("keyevent", int(keycode)))
 
-    def send_mouse_move(self, x: int, y: int) -> None:
+    def send_mouse_move(self, x: int, y: int, pressed: bool = False) -> None:
         if self._active:
-            self._q.put(("mouse_move", (int(x), int(y))))
+            self._q.put(("mouse_move", (int(x), int(y), bool(pressed))))
 
     def send_mouse_down(self, x: int, y: int) -> None:
         if self._active:
@@ -373,8 +411,97 @@ class TabletKeyboardBridge:
             self._q.put(("mouse_scroll", (int(x), int(y), float(vscroll))))
         return False
 
+    def _start_scrcpy(self) -> bool:
+        if not SCRCPY_SERVER_LOCAL.exists():
+            return False
+        flags = subprocess.CREATE_NO_WINDOW if IS_WIN else 0
+        try:
+            subprocess.run(
+                [self._adb, "push", str(SCRCPY_SERVER_LOCAL), SCRCPY_SERVER_REMOTE],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=10, creationflags=flags, check=True,
+            )
+            subprocess.run(
+                [self._adb, "forward", f"tcp:{SCRCPY_PORT}", "localabstract:scrcpy"],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=5, creationflags=flags, check=True,
+            )
+            self._scrcpy_proc = subprocess.Popen(
+                [
+                    self._adb, "shell", f"CLASSPATH={SCRCPY_SERVER_REMOTE}",
+                    "app_process", "/", "com.genymobile.scrcpy.Server",
+                    "1.20", "info", "0", "8000000", "0", "-1", "true", "-", "false", "true", "0", "false", "false", "-", "-", "false",
+                ],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags,
+            )
+            s1 = None
+            for _ in range(30):
+                if not self._active:
+                    return False
+                try:
+                    cand = socket.create_connection(("127.0.0.1", SCRCPY_PORT), timeout=1.0)
+                    b = cand.recv(1)
+                    if b:
+                        s1 = cand
+                        break
+                    cand.close()
+                except OSError:
+                    pass
+                time.sleep(0.1)
+            if s1 is None:
+                return False
+            s2 = socket.create_connection(("127.0.0.1", SCRCPY_PORT), timeout=2.0)
+            s2.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            # Read 64-byte device name + 4-byte screen size (width, height)
+            meta = b""
+            s1.settimeout(2.0)
+            while len(meta) < 68:
+                chunk = s1.recv(68 - len(meta))
+                if not chunk:
+                    break
+                meta += chunk
+            if len(meta) == 68:
+                w, h = struct.unpack(">HH", meta[64:68])
+                if w >= 320 and h >= 320:
+                    self._tab_w, self._tab_h = w, h
+            else:
+                self._tab_w, self._tab_h = get_tablet_screen_size(self._adb)
+            self._vid_sock = s1
+            self._ctrl_sock = s2
+            self._use_scrcpy = True
+            self._vid_thread = threading.Thread(target=self._drain_video, daemon=True, name="TabletVideoDrain")
+            self._vid_thread.start()
+            return True
+        except Exception:
+            return False
+
+    def _drain_video(self) -> None:
+        s = self._vid_sock
+        if s is None:
+            return
+        s.settimeout(0.5)
+        while self._active and self._vid_sock is s:
+            try:
+                data = s.recv(65536)
+                if not data:
+                    break
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    def _send_scrcpy_pkt(self, pkt: bytes) -> bool:
+        if self._ctrl_sock is None:
+            return False
+        try:
+            self._ctrl_sock.sendall(pkt)
+            return True
+        except OSError:
+            self._use_scrcpy = False
+            return False
+
     def _worker_loop(self) -> None:
-        self._proc = self._open_shell()
+        if not self._start_scrcpy():
+            self._use_scrcpy = False
+            self._proc = self._open_shell()
         while self._active:
             try:
                 item = self._q.get(timeout=0.25)
@@ -383,11 +510,8 @@ class TabletKeyboardBridge:
             if item is None:
                 break
             kind, val = item
-            if kind == "keyevent":
-                self._send_cmd(f"input keyevent {int(val)}")
-            elif kind == "mouse_move":
-                # Coalesce rapid mouse moves so pointer never lags behind
-                mx, my = val  # type: ignore[misc]
+            if kind == "mouse_move":
+                mx, my, pressed = val  # type: ignore[misc]
                 while True:
                     try:
                         nxt = self._q.get_nowait()
@@ -397,32 +521,17 @@ class TabletKeyboardBridge:
                         self._q.put(None)
                         break
                     if nxt[0] == "mouse_move":
-                        mx, my = nxt[1]  # type: ignore[misc]
+                        mx, my, pressed = nxt[1]  # type: ignore[misc]
                     else:
-                        self._send_cmd(f"input mouse motionevent MOVE {int(mx)} {int(my)}")
+                        self._dispatch_item(("mouse_move", (mx, my, pressed)))
                         self._dispatch_item(nxt)
                         mx = None
                         break
                 if mx is not None:
-                    self._send_cmd(f"input mouse motionevent MOVE {int(mx)} {int(my)}")
-            elif kind == "mouse_down":
-                x, y = val  # type: ignore[misc]
-                self._send_cmd(f"input mouse motionevent DOWN {int(x)} {int(y)}")
-            elif kind == "mouse_up":
-                x, y = val  # type: ignore[misc]
-                self._send_cmd(f"input mouse motionevent UP {int(x)} {int(y)}")
-            elif kind == "mouse_scroll":
-                x, y, vs = val  # type: ignore[misc]
-                self._send_cmd(f"input mouse scroll {int(x)} {int(y)} --axis VSCROLL,{vs:.1f}")
-            elif kind == "tap":
-                x, y = val  # type: ignore[misc]
-                self._send_cmd(f"input tap {int(x)} {int(y)}")
-            elif kind == "swipe":
-                x1, y1, x2, y2, dur = val  # type: ignore[misc]
-                self._send_cmd(f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(dur)}")
+                    self._dispatch_item(("mouse_move", (mx, my, pressed)))
             elif kind == "text":
                 buf = [str(val)]
-                deadline = time.monotonic() + 0.025
+                deadline = time.monotonic() + (0.008 if self._use_scrcpy else 0.025)
                 while time.monotonic() < deadline and len(buf) < 24:
                     try:
                         nxt = self._q.get_nowait()
@@ -434,19 +543,56 @@ class TabletKeyboardBridge:
                     if nxt[0] == "text":
                         buf.append(str(nxt[1]))
                     else:
-                        # Flush buffered text first, then process special key
-                        self._send_cmd(f"input text {_escape_android_input_text(''.join(buf))}")
+                        self._dispatch_item(("text", "".join(buf)))
                         buf.clear()
-                        if nxt[0] == "keyevent":
-                            self._send_cmd(f"input keyevent {int(nxt[1])}")
+                        self._dispatch_item(nxt)
                         break
                 if buf:
-                    self._send_cmd(f"input text {_escape_android_input_text(''.join(buf))}")
+                    self._dispatch_item(("text", "".join(buf)))
+            else:
+                self._dispatch_item(item)
 
     def _dispatch_item(self, item: tuple[str, object]) -> None:
         kind, val = item
+        if self._use_scrcpy:
+            if kind == "keyevent":
+                kc = int(val)
+                # ACTION_DOWN (0) then ACTION_UP (1)
+                self._send_scrcpy_pkt(struct.pack(">BBiii", 0, 0, kc, 0, 0))
+                self._send_scrcpy_pkt(struct.pack(">BBiii", 0, 1, kc, 0, 0))
+                return
+            if kind == "text":
+                raw = str(val).encode("utf-8", errors="ignore")
+                if raw:
+                    self._send_scrcpy_pkt(struct.pack(">BI", 1, len(raw)) + raw)
+                return
+            if kind == "mouse_move":
+                x, y, pressed = val  # type: ignore[misc]
+                act = 2 if pressed else 7   # ACTION_MOVE (2) vs ACTION_HOVER_MOVE (7)
+                press = 0xFFFF if pressed else 0
+                btns = 1 if pressed else 0
+                self._send_scrcpy_pkt(struct.pack(">BBqiiHHHi", 2, act, -1, int(x), int(y), self._tab_w, self._tab_h, press, btns))
+                return
+            if kind == "mouse_down":
+                x, y = val  # type: ignore[misc]
+                self._send_scrcpy_pkt(struct.pack(">BBqiiHHHi", 2, 0, -1, int(x), int(y), self._tab_w, self._tab_h, 0xFFFF, 1))
+                return
+            if kind == "mouse_up":
+                x, y = val  # type: ignore[misc]
+                self._send_scrcpy_pkt(struct.pack(">BBqiiHHHi", 2, 1, -1, int(x), int(y), self._tab_w, self._tab_h, 0, 0))
+                return
+            if kind == "mouse_scroll":
+                x, y, vs = val  # type: ignore[misc]
+                self._send_scrcpy_pkt(struct.pack(">BiiHHii", 3, int(x), int(y), self._tab_w, self._tab_h, 0, int(vs)))
+                return
+
+        # Fallback: adb shell pipe
         if kind == "keyevent":
             self._send_cmd(f"input keyevent {int(val)}")
+        elif kind == "mouse_move":
+            x, y, pressed = val  # type: ignore[misc]
+            if pressed:
+                self._send_cmd(f"input mouse motionevent MOVE {int(x)} {int(y)}")
         elif kind == "mouse_down":
             x, y = val  # type: ignore[misc]
             self._send_cmd(f"input mouse motionevent DOWN {int(x)} {int(y)}")
