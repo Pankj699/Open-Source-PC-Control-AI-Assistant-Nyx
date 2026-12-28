@@ -98,6 +98,7 @@ Available tools:
   * `find_and_open(name, kind="folder")`: Search this PC (Desktop, Documents, Downloads, Home/Projects, drives) for a folder or file by name (even with typos) and open it in the file manager. ALWAYS use this when the user asks to open a folder or file by name!
   * `run_shell(command)`: {SHELL_HINT}, short `adb` commands (`adb devices`, `adb pull`, `adb shell pm clear`), scripts.
   * `adb_screenshot_and_open()`: ALWAYS use this to capture a fresh screenshot from the connected Android/ADB device and open it on the PC (uses a unique timestamped filename so it never opens an old screenshot).
+  * `adb_install_apk(apk_path)`: ALWAYS use this to install an `.apk` file onto the connected Android/ADB device (handles spaces/parentheses in paths and large wireless APK transfers cleanly).
   * `run_background(command)`: Start long-running/blocking commands detached in the background (ALWAYS use this for `adb shell screenrecord`, `scrcpy`, servers, etc., so chat never hangs!).
   * `open_app_or_url(target)`: Launch apps by exact exe/command, or open URLs.
   * Desktop GUI (ONLY use when the user asks to interact with a screen/UI): `list_windows`, `focus_window`, `find_elements`, `click_element`, `take_screenshot`, `click`, `type_text`, `press_hotkey`, `scroll`.
@@ -505,6 +506,7 @@ class NyxAgent:
                 if IS_WIN
                 else ["bash", "-lc", command]
             )
+            cmd_timeout = 120 if ("adb" in command.lower() and "install" in command.lower()) else 45
             try:
                 proc = subprocess.run(
                     shell_cmd,
@@ -514,11 +516,11 @@ class NyxAgent:
                     encoding="utf-8",
                     errors="replace",
                     env=env,
-                    timeout=45,
+                    timeout=cmd_timeout,
                     creationflags=flags,
                 )
             except subprocess.TimeoutExpired:
-                return "Command timed out after 45s. For long-running commands like screenrecord or scrcpy, use run_background(command) instead."
+                return f"Command timed out after {cmd_timeout}s. For long-running commands like screenrecord or scrcpy, use run_background(command) instead."
             out = (proc.stdout or "").strip()
             err = (proc.stderr or "").strip()
             if proc.returncode == 0:
@@ -562,6 +564,34 @@ class NyxAgent:
                 opener = shutil.which("xdg-open") or "xdg-open"
                 subprocess.Popen([opener, str(out_path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return f"Captured fresh ADB screenshot and opened: {out_path}"
+
+        def adb_install_apk(apk_path: str) -> str:
+            """Install an APK file onto the connected Android/ADB device (handles spaces in paths and wireless transfers)."""
+            p = Path(apk_path.strip().strip('"').strip("'"))
+            if not p.exists():
+                return f"APK file not found: {p}"
+            adb = "adb"
+            if IS_WIN and Path(r"C:\platform-tools\adb.exe").exists():
+                adb = r"C:\platform-tools\adb.exe"
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
+            try:
+                proc = subprocess.run(
+                    [adb, "install", "-r", "-d", str(p)],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=180,
+                    creationflags=flags,
+                )
+            except subprocess.TimeoutExpired:
+                return f"ADB install timed out after 180s for {p.name}."
+            out = (proc.stdout or "").strip()
+            err = (proc.stderr or "").strip()
+            if proc.returncode == 0 and "Success" in out:
+                return f"Installed `{p.name}` on the connected Android device."
+            return f"ADB install failed (exit {proc.returncode}): {err or out}"
 
         def run_background(command: str) -> str:
             """Start a long-running command detached in the background (use for adb shell screenrecord, scrcpy, servers, etc.)."""
@@ -776,6 +806,7 @@ class NyxAgent:
         return [
             find_and_open,
             adb_screenshot_and_open,
+            adb_install_apk,
             run_shell,
             run_background,
             superworks_list_tools,
