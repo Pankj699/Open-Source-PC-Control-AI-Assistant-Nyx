@@ -560,10 +560,30 @@ _SLASH_ACTIONS: list[tuple[str, str, str, object]] = [
         "Share the wireless ADB IP:port and 6-digit pairing code (e.g. 192.168.0.14:33985, 653620):",
         "Connect device with pairing code {answer}",
     )),
+    ("/connect", "Connect wireless ADB device (asks IP:port)", "ask", (
+        "Share the wireless ADB IP:port to connect (e.g. 192.168.0.14:38541):",
+        "Connect ADB device at {answer}",
+    )),
     ("/install", "Install build APK (asks folder or .apk path)", "ask", (
         "Which build folder or .apk path should I install on the connected device? (You can also paste or drop the .apk)",
         "Install the APK from {answer} on the connected Android device (if {answer} is a folder, find the newest .apk inside it and install it).",
     )),
+    ("/uninstall", "Uninstall app from device (asks app/package)", "ask", (
+        "Which app or package name should I uninstall from the connected device? (e.g. com.bg.flyermaker or Flyer Maker)",
+        "Uninstall {answer} from the connected Android device",
+    )),
+    ("/launch", "Launch or relaunch app on device (asks app)", "ask", (
+        "Which app or package name should I launch on the connected device?",
+        "Launch {answer} on the connected Android device",
+    )),
+    ("/clear", "Clear app data & restart app (asks app)", "ask", (
+        "Which app or package name should I clear data and restart on the connected device?",
+        "Clear app data and restart {answer} on the connected Android device",
+    )),
+    ("/record", "Start device screen recording", "prompt", "Start screen recording on connected device"),
+    ("/stoprec", "Stop recording & pull video to PC", "prompt", "Stop recording and pull video to PC"),
+    ("/tablet", "Switch PC ↔ Tablet keyboard & mouse", "action", "tablet"),
+    ("/timing", "Check Superworks current timing", "prompt", "Check my current timing on Superworks"),
     ("/open", "Open folder or file (asks name/path)", "ask", (
         "Which folder name or file path should I open?",
         "Find and open {answer}",
@@ -572,10 +592,6 @@ _SLASH_ACTIONS: list[tuple[str, str, str, object]] = [
         "Who on Superworks should I message, and what should I say?",
         "Send Superworks DM: {answer}",
     )),
-    ("/record", "Start device screen recording", "prompt", "Start screen recording on connected device"),
-    ("/stoprec", "Stop recording & pull video to PC", "prompt", "Stop recording and pull video to PC"),
-    ("/timing", "Check Superworks current timing", "prompt", "Check my current timing on Superworks"),
-    ("/tablet", "Switch PC ↔ Tablet keyboard & mouse", "action", "tablet"),
     ("/new", "Start a fresh chat", "action", "new"),
 ]
 
@@ -590,10 +606,23 @@ class SlashPopup(QFrame):
         self.setStyleSheet(
             "SlashPopup { background: #14151a; border: 1px solid #2b2e37; border-radius: 12px; }"
         )
-        self._lay = QVBoxLayout(self)
-        self._lay.setContentsMargins(6, 6, 6, 6)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(4, 4, 4, 4)
+        outer.setSpacing(0)
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setMaximumHeight(228)
+        self._scroll.setStyleSheet("background: transparent;")
+        inner = QWidget()
+        inner.setStyleSheet("background: transparent;")
+        self._lay = QVBoxLayout(inner)
+        self._lay.setContentsMargins(2, 2, 2, 2)
         self._lay.setSpacing(2)
-        self._items: list[tuple[str, str, str, str]] = []
+        self._scroll.setWidget(inner)
+        outer.addWidget(self._scroll)
+        self._items: list[tuple[str, str, str, object]] = []
         self._rows: list[QPushButton] = []
         self._idx = 0
         self.hide()
@@ -629,9 +658,10 @@ class SlashPopup(QFrame):
                 and (q in it[0].lower() or q in it[1].lower() or q in str(it[3]).lower())
             ]
             matched = cmd_prefix + other
-        else:
-            matched = candidates
-        matched = matched[:7]
+        if not q:
+            # Show built-in ADB & quick commands first, then up to 4 recent prompts
+            matched = list(_SLASH_ACTIONS) + [c for c in candidates if c[0] == "↺"][:4]
+        matched = matched[:16]
         if not matched:
             self.hide()
             return
@@ -660,6 +690,7 @@ class SlashPopup(QFrame):
             return
         self._idx = (self._idx + delta) % len(self._rows)
         self._apply_highlight()
+        self._scroll.ensureWidgetVisible(self._rows[self._idx], 0, 8)
 
     def current_item(self) -> tuple[str, object] | None:
         if 0 <= self._idx < len(self._items):
