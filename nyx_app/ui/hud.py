@@ -674,16 +674,22 @@ class SlashPopup(QFrame):
                 w.deleteLater()
         self._rows.clear()
         for i, (tag, desc, kind, payload) in enumerate(matched):
-            label = f"  {tag:<9} {desc}".replace("&", "&&")
+            short_desc = desc if len(desc) <= 32 else desc[:30] + "…"
+            label = f" {tag:<10} {short_desc}".replace("&", "&&")
             btn = QPushButton(label)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
-            btn.setFont(theme.sans(8.8))
+            btn.setFixedHeight(28)
+            btn.setFont(theme.mono(8.2))
             btn.clicked.connect(lambda _c=False, k=kind, p=payload: self.picked.emit(k, p))
             self._lay.addWidget(btn)
             self._rows.append(btn)
         self._apply_highlight()
+        h = min(214, len(matched) * 30 + 10)
+        self._scroll.setFixedHeight(h - 8)
+        self.setFixedHeight(h)
         self.show()
+        self._scroll.verticalScrollBar().setValue(0)
 
     def move_selection(self, delta: int) -> None:
         if not self._rows:
