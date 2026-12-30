@@ -674,13 +674,17 @@ class SlashPopup(QFrame):
                 w.deleteLater()
         self._rows.clear()
         for i, (tag, desc, kind, payload) in enumerate(matched):
-            short_desc = desc if len(desc) <= 32 else desc[:30] + "…"
-            label = f" {tag:<10} {short_desc}".replace("&", "&&")
-            btn = QPushButton(label)
+            btn = QPushButton()
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.setFixedHeight(28)
-            btn.setFont(theme.mono(8.2))
+            btn.setFont(theme.mono(8.0))
+            avail_w = max(180, (self.parentWidget().width() if self.parentWidget() else 280) - 52)
+            fm = btn.fontMetrics()
+            prefix = f"{tag:<10} "
+            rem_w = max(60, avail_w - fm.horizontalAdvance(prefix))
+            short_desc = fm.elidedText(desc, Qt.ElideRight, rem_w)
+            btn.setText((prefix + short_desc).replace("&", "&&"))
             btn.clicked.connect(lambda _c=False, k=kind, p=payload: self.picked.emit(k, p))
             self._lay.addWidget(btn)
             self._rows.append(btn)
@@ -690,6 +694,7 @@ class SlashPopup(QFrame):
         self.setFixedHeight(h)
         self.show()
         self._scroll.verticalScrollBar().setValue(0)
+        self._scroll.horizontalScrollBar().setValue(0)
 
     def move_selection(self, delta: int) -> None:
         if not self._rows:
@@ -697,6 +702,7 @@ class SlashPopup(QFrame):
         self._idx = (self._idx + delta) % len(self._rows)
         self._apply_highlight()
         self._scroll.ensureWidgetVisible(self._rows[self._idx], 0, 8)
+        self._scroll.horizontalScrollBar().setValue(0)
 
     def current_item(self) -> tuple[str, object] | None:
         if 0 <= self._idx < len(self._items):
