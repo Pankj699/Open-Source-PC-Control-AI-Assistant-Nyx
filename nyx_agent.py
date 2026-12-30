@@ -100,6 +100,7 @@ Available tools:
   * `adb_screenshot_and_open()`: ALWAYS use this to capture a fresh screenshot from the connected Android/ADB device and open it on the PC (uses a unique timestamped filename so it never opens an old screenshot).
   * `adb_install_apk(apk_path)`: ALWAYS use this to install an `.apk` file onto the connected Android/ADB device (handles spaces/parentheses in paths and large wireless APK transfers cleanly).
   * `adb_pair_device(host_port, pairing_code)`: ALWAYS use this to pair a wireless Android/ADB device (e.g. `192.168.0.14:33985`, `653620`) without hanging on interactive prompts.
+  * Android App UI Control (ALWAYS use these — NEVER `take_screenshot` — when interacting with an Android device/app like onboarding, buttons, scrolling): `adb_get_screen()`, `adb_tap(x, y)`, `adb_swipe(x1, y1, x2, y2, duration_ms=300)`, `adb_input_text(text)`, `adb_keyevent(keycode)`.
   * `run_background(command)`: Start long-running/blocking commands detached in the background (ALWAYS use this for `adb shell screenrecord`, `scrcpy`, servers, etc., so chat never hangs!).
   * `open_app_or_url(target)`: Launch apps by exact exe/command, or open URLs.
   * Desktop GUI (ONLY use when the user asks to interact with a screen/UI): `list_windows`, `focus_window`, `find_elements`, `click_element`, `take_screenshot`, `click`, `type_text`, `press_hotkey`, `scroll`.
@@ -634,6 +635,114 @@ class NyxAgent:
                 return f"{out or 'Paired successfully.'}\n{devs}".strip()
             return f"ADB pair failed (exit {proc.returncode}): {err or out}"
 
+        def _adb_exe() -> str:
+            if IS_WIN and Path(r"C:\platform-tools\adb.exe").exists():
+                return r"C:\platform-tools\adb.exe"
+            return "adb"
+
+        def adb_get_screen() -> str:
+            """Capture the connected Android device screen (attached visually) and list UI elements with tap coordinates."""
+            import xml.etree.ElementTree as ET
+
+            adb = _adb_exe()
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
+            try:
+                p_img = subprocess.run(
+                    [adb, "exec-out", "screencap", "-p"],
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15, creationflags=flags,
+                )
+                if p_img.returncode == 0 and p_img.stdout:
+                    self._pending_screenshot = p_img.stdout
+            except Exception:
+                pass
+
+            elements: list[str] = []
+            try:
+                subprocess.run(
+                    [adb, "shell", "uiautomator", "dump", "/sdcard/_nyx_ui.xml"],
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=12, creationflags=flags,
+                )
+                p_xml = subprocess.run(
+                    [adb, "shell", "cat", "/sdcard/_nyx_ui.xml"],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=10, creationflags=flags,
+                )
+                xml_txt = (p_xml.stdout or "").strip()
+                if "<hierarchy" in xml_txt:
+                    xml_txt = xml_txt[xml_txt.index("<hierarchy"):]
+                    root = ET.fromstring(xml_txt)
+                    for node in root.iter("node"):
+                        txt = (node.attrib.get("text") or "").strip()
+                        desc = (node.attrib.get("content-desc") or "").strip()
+                        rid = (node.attrib.get("resource-id") or "").split("/")[-1]
+                        clickable = node.attrib.get("clickable") == "true"
+                        bounds = node.attrib.get("bounds") or ""
+                        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds)
+                        if not m:
+                            continue
+                        x1, y1, x2, y2 = map(int, m.groups())
+                        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+                        if txt or desc or (clickable and (x2 - x1) > 10 and (y2 - y1) > 10):
+                            label = txt or desc or rid or "element"
+                            elements.append(f"- {label!r} (tap {cx}, {cy}){' [clickable]' if clickable else ''}")
+                            if len(elements) >= 45:
+                                break
+            except Exception as exc:
+                elements.append(f"(UI dump unavailable: {exc})")
+
+            if not elements and not self._pending_screenshot:
+                return "Failed to read connected Android screen (check `adb devices`)."
+            return "Android screen captured.\nVisible UI elements:\n" + ("\n".join(elements) if elements else "(No XML elements; inspect attached screenshot.)")
+
+        def adb_tap(x: int, y: int) -> str:
+            """Tap at (x, y) on the connected Android device."""
+            adb = _adb_exe()
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
+            proc = subprocess.run(
+                [adb, "shell", "input", "tap", str(int(x)), str(int(y))],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, creationflags=flags,
+            )
+            if proc.returncode == 0:
+                return f"Tapped ({int(x)}, {int(y)}) on Android device."
+            return f"ADB tap failed: {(proc.stderr or proc.stdout).strip()}"
+
+        def adb_swipe(x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> str:
+            """Swipe from (x1, y1) to (x2, y2) on the connected Android device."""
+            adb = _adb_exe()
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
+            proc = subprocess.run(
+                [adb, "shell", "input", "swipe", str(int(x1)), str(int(y1)), str(int(x2)), str(int(y2)), str(max(50, int(duration_ms)))],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, creationflags=flags,
+            )
+            if proc.returncode == 0:
+                return f"Swiped ({x1}, {y1}) -> ({x2}, {y2}) on Android device."
+            return f"ADB swipe failed: {(proc.stderr or proc.stdout).strip()}"
+
+        def adb_input_text(text: str) -> str:
+            """Type text into the focused field on the connected Android device."""
+            adb = _adb_exe()
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
+            escaped = text.replace(" ", "%s")
+            proc = subprocess.run(
+                [adb, "shell", "input", "text", escaped],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, creationflags=flags,
+            )
+            if proc.returncode == 0:
+                return f"Typed text on Android device."
+            return f"ADB input text failed: {(proc.stderr or proc.stdout).strip()}"
+
+        def adb_keyevent(keycode: str) -> str:
+            """Send an Android keyevent (e.g. KEYCODE_BACK, KEYCODE_HOME, KEYCODE_ENTER)."""
+            adb = _adb_exe()
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
+            proc = subprocess.run(
+                [adb, "shell", "input", "keyevent", str(keycode).strip()],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, creationflags=flags,
+            )
+            if proc.returncode == 0:
+                return f"Sent keyevent {keycode} to Android device."
+            return f"ADB keyevent failed: {(proc.stderr or proc.stdout).strip()}"
+
         def run_background(command: str) -> str:
             """Start a long-running command detached in the background (use for adb shell screenrecord, scrcpy, servers, etc.)."""
             if DESTRUCTIVE_SHELL_RE.search(command):
@@ -847,6 +956,11 @@ class NyxAgent:
         return [
             find_and_open,
             adb_screenshot_and_open,
+            adb_get_screen,
+            adb_tap,
+            adb_swipe,
+            adb_input_text,
+            adb_keyevent,
             adb_install_apk,
             adb_pair_device,
             run_shell,
@@ -1091,7 +1205,7 @@ class NyxAgent:
                         response={"result": str(result)},
                     )
                 )
-                if fc.name == "take_screenshot" and self._pending_screenshot:
+                if fc.name in ("take_screenshot", "adb_get_screen") and self._pending_screenshot:
                     extra_image_parts.append(
                         types.Part.from_bytes(
                             data=self._pending_screenshot, mime_type="image/png"
