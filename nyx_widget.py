@@ -654,6 +654,7 @@ class NyxController(QObject):
     def handle_stop(self):
         if self.worker and self.worker.isRunning():
             self.worker.request_cancel()
+            self.worker = None
             self.cat.set_state("idle")
             self.hud.set_busy(False)
             self.hud.chat.set_status("idle")

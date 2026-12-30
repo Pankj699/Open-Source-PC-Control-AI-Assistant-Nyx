@@ -99,6 +99,7 @@ Available tools:
   * `run_shell(command)`: {SHELL_HINT}, short `adb` commands (`adb devices`, `adb pull`, `adb shell pm clear`), scripts.
   * `adb_screenshot_and_open()`: ALWAYS use this to capture a fresh screenshot from the connected Android/ADB device and open it on the PC (uses a unique timestamped filename so it never opens an old screenshot).
   * `adb_install_apk(apk_path)`: ALWAYS use this to install an `.apk` file onto the connected Android/ADB device (handles spaces/parentheses in paths and large wireless APK transfers cleanly).
+  * `adb_pair_device(host_port, pairing_code)`: ALWAYS use this to pair a wireless Android/ADB device (e.g. `192.168.0.14:33985`, `653620`) without hanging on interactive prompts.
   * `run_background(command)`: Start long-running/blocking commands detached in the background (ALWAYS use this for `adb shell screenrecord`, `scrcpy`, servers, etc., so chat never hangs!).
   * `open_app_or_url(target)`: Launch apps by exact exe/command, or open URLs.
   * Desktop GUI (ONLY use when the user asks to interact with a screen/UI): `list_windows`, `focus_window`, `find_elements`, `click_element`, `take_screenshot`, `click`, `type_text`, `press_hotkey`, `scroll`.
@@ -594,6 +595,45 @@ class NyxAgent:
                 return f"Installed `{p.name}` on the connected Android device."
             return f"ADB install failed (exit {proc.returncode}): {err or out}"
 
+        def adb_pair_device(host_port: str, pairing_code: str) -> str:
+            """Pair a wireless Android/ADB device using ip:port and 6-digit pairing code."""
+            hp = host_port.strip()
+            code = pairing_code.strip()
+            adb = "adb"
+            if IS_WIN and Path(r"C:\platform-tools\adb.exe").exists():
+                adb = r"C:\platform-tools\adb.exe"
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
+            try:
+                proc = subprocess.run(
+                    [adb, "pair", hp, code],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=20,
+                    creationflags=flags,
+                )
+            except subprocess.TimeoutExpired:
+                return f"ADB pair timed out after 20s for {hp}. Verify wireless debugging pairing dialog is still open."
+            out = (proc.stdout or "").strip()
+            err = (proc.stderr or "").strip()
+            if proc.returncode == 0:
+                try:
+                    dev_res = subprocess.run(
+                        [adb, "devices"],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        creationflags=flags,
+                    )
+                    devs = (dev_res.stdout or "").strip()
+                except Exception:
+                    devs = ""
+                return f"{out or 'Paired successfully.'}\n{devs}".strip()
+            return f"ADB pair failed (exit {proc.returncode}): {err or out}"
+
         def run_background(command: str) -> str:
             """Start a long-running command detached in the background (use for adb shell screenrecord, scrcpy, servers, etc.)."""
             if DESTRUCTIVE_SHELL_RE.search(command):
@@ -808,6 +848,7 @@ class NyxAgent:
             find_and_open,
             adb_screenshot_and_open,
             adb_install_apk,
+            adb_pair_device,
             run_shell,
             run_background,
             superworks_list_tools,
@@ -948,7 +989,10 @@ class NyxAgent:
         key = get_gemini_api_key(self.cfg)
         if not key:
             return "Missing Gemini API key. Open Settings -> AI & Voice to add it."
-        client = genai.Client(api_key=key)
+        client = genai.Client(
+            api_key=key,
+            http_options=types.HttpOptions(timeout=30_000),
+        )
         tools = self._build_tools()
         tool_map = {fn.__name__: fn for fn in tools}
 
@@ -998,28 +1042,34 @@ class NyxAgent:
             ),
         )
 
+        last_tool_results: list[str] = []
         for _ in range(20):
             if cancel_check and cancel_check():
                 return "(Stopped by user.)"
-            resp = client.models.generate_content(
-                model=self.model,
-                contents=self.gemini_history,
-                config=config,
-            )
+            try:
+                resp = client.models.generate_content(
+                    model=self.model,
+                    contents=self.gemini_history,
+                    config=config,
+                )
+            except Exception as exc:
+                if last_tool_results:
+                    return "\n".join(last_tool_results)
+                raise exc
             if cancel_check and cancel_check():
                 return "(Stopped by user.)"
             if not resp.candidates:
-                return "Gemini returned no response candidates."
+                return "\n".join(last_tool_results) if last_tool_results else "Gemini returned no response candidates."
             cand = resp.candidates[0]
             if not cand.content or not cand.content.parts:
                 reason = getattr(cand, "finish_reason", "unknown")
-                return f"No response content returned (finish_reason: {reason})."
+                return "\n".join(last_tool_results) if last_tool_results else f"No response content returned (finish_reason: {reason})."
             self.gemini_history.append(cand.content)
 
             fn_calls = [p.function_call for p in (cand.content.parts or []) if p.function_call]
             if not fn_calls:
                 text_parts = [p.text for p in (cand.content.parts or []) if p.text]
-                return "\n".join(text_parts).strip() or "(Done)"
+                return "\n".join(text_parts).strip() or ("\n".join(last_tool_results) if last_tool_results else "(Done)")
 
             response_parts = []
             extra_image_parts = []
@@ -1033,6 +1083,7 @@ class NyxAgent:
                     result = fn(**args) if fn else f"Unknown tool: {fc.name}"
                 except Exception as exc:
                     result = f"Tool error: {exc}"
+                last_tool_results = [str(result)]
 
                 response_parts.append(
                     types.Part.from_function_response(
