@@ -568,16 +568,16 @@ _SLASH_ACTIONS: list[tuple[str, str, str, object]] = [
         "Which build folder or .apk path should I install on the connected device? (You can also paste or drop the .apk)",
         "Install the APK from {answer} on the connected Android device (if {answer} is a folder, find the newest .apk inside it and install it).",
     )),
-    ("/uninstall", "Uninstall app from device (asks app/package)", "ask", (
-        "Which app or package name should I uninstall from the connected device? (e.g. com.bg.flyermaker or Flyer Maker)",
+    ("/uninstall", "Uninstall app from device (pick from list)", "pick_app", (
+        "Select an app to uninstall (or type its name):",
         "Uninstall {answer} from the connected Android device",
     )),
-    ("/launch", "Launch or relaunch app on device (asks app)", "ask", (
-        "Which app or package name should I launch on the connected device?",
+    ("/launch", "Launch or relaunch app (pick from list)", "pick_app", (
+        "Select an app to launch (or type its name):",
         "Launch {answer} on the connected Android device",
     )),
-    ("/clear", "Clear app data & restart app (asks app)", "ask", (
-        "Which app or package name should I clear data and restart on the connected device?",
+    ("/clear", "Clear app data & restart (pick from list)", "pick_app", (
+        "Select an app to clear data & restart (or type its name):",
         "Clear app data and restart {answer} on the connected Android device",
     )),
     ("/record", "Start device screen recording", "prompt", "Start screen recording on connected device"),
@@ -727,6 +727,7 @@ class ChatPage(QWidget):
     files_pasted = Signal(list)
     submitted_files = Signal(str, list)
     tablet_clicked = Signal()
+    _apps_loaded = Signal(bool, object)
 
     def __init__(self, cat_name: str, starters: tuple[str, list] | None = None):
         super().__init__()
@@ -841,6 +842,7 @@ class ChatPage(QWidget):
         self._typer = QTimer(self, interval=20, timeout=self._type_step)
         self._last_who = ""
         self._pending_ask_template: str | None = None
+        self._apps_loaded.connect(self._on_apps_loaded)
 
     def set_cat_name(self, cat_name: str) -> None:
         self.cat_name = cat_name
@@ -880,6 +882,19 @@ class ChatPage(QWidget):
             elif payload == "new":
                 self.clear_clicked.emit()
             return
+        if kind == "pick_app":
+            question, template = payload  # type: ignore[misc]
+            self.input.clear()
+            self._pending_ask_template = str(template)
+            self.add("cat", str(question), animate=False)
+            self.input.setPlaceholderText("Pick an app above or type name…")
+            self.input.setFocus()
+            def _fetch():
+                from ..tab_keyboard import list_installed_packages
+                ok, res = list_installed_packages()
+                self._apps_loaded.emit(ok, res)
+            threading.Thread(target=_fetch, daemon=True).start()
+            return
         if kind == "ask":
             question, template = payload  # type: ignore[misc]
             self.input.clear()
@@ -896,6 +911,52 @@ class ChatPage(QWidget):
             return
         # kind == "prompt": fill & send
         self.input.setText(str(payload))
+        self._send()
+
+    def _on_apps_loaded(self, ok: bool, res: object) -> None:
+        if not self._pending_ask_template:
+            return
+        if not ok or not isinstance(res, list) or not res:
+            self.add("system", str(res) if res else "No apps found — type app name below.", animate=False)
+            return
+        box = QFrame()
+        box.setStyleSheet("QFrame { background: #14151a; border: 1px solid #262932; border-radius: 12px; }")
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(8, 8, 8, 8)
+        bl.setSpacing(5)
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.NoFrame)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sc.setMaximumHeight(min(175, len(res) * 32 + 6))
+        sc.setStyleSheet("background: transparent;")
+        inner = QWidget()
+        inner.setStyleSheet("background: transparent;")
+        il = QVBoxLayout(inner)
+        il.setContentsMargins(0, 0, 0, 0)
+        il.setSpacing(4)
+        for pkg in res[:40]:
+            short = pkg.rsplit(".", 1)[-1]
+            lbl = f"{short}  ({pkg})" if short != pkg else pkg
+            btn = QPushButton(lbl)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.setFont(theme.sans(8.6))
+            btn.setStyleSheet(
+                f"QPushButton {{ text-align: left; background: #1c1e24; color: {TEXT_HEX}; "
+                f"border: 1px solid #282b34; border-radius: 8px; padding: 5px 10px; }}"
+                f"QPushButton:hover {{ border-color: {_rgba(LIME_HEX, 0.65)}; color: {LIME_HEX}; }}"
+            )
+            btn.clicked.connect(lambda _c=False, p=pkg, w=box: self._pick_app_pkg(p, w))
+            il.addWidget(btn)
+        sc.setWidget(inner)
+        bl.addWidget(sc)
+        self.rows.insertWidget(self.rows.count() - 1, box)
+
+    def _pick_app_pkg(self, pkg: str, box: QWidget) -> None:
+        box.setEnabled(False)
+        box.hide()
+        self.input.setText(pkg)
         self._send()
 
     def set_starters(self, hint: str, chips: list[tuple[str, str]]) -> None:
@@ -2300,6 +2361,7 @@ class Hud(QWidget):
     files_pasted = Signal(list)
     submitted_files = Signal(str, list)
     tablet_clicked = Signal()
+    _apps_loaded = Signal(bool, object)
     dropped = Signal(list)
 
     def __init__(self, cat, settings, memory, tester):

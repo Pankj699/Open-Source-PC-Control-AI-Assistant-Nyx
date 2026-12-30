@@ -142,6 +142,33 @@ def get_tablet_screen_size(adb_path: str = "") -> tuple[int, int]:
     return 1920, 1200
 
 
+def list_installed_packages(adb_path: str = "") -> tuple[bool, list[str] | str]:
+    """Return user-installed package names on the connected Android device."""
+    adb = resolve_adb(adb_path)
+    flags = subprocess.CREATE_NO_WINDOW if IS_WIN else 0
+    try:
+        res = subprocess.run(
+            [adb, "shell", "pm", "list", "packages", "-3"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=6,
+            creationflags=flags,
+        )
+    except Exception as e:
+        return False, f"ADB error: {e}"
+    if res.returncode != 0:
+        return False, (res.stderr or res.stdout or "No ADB device connected.").strip()
+    pkgs = sorted(
+        ln.split(":", 1)[1].strip()
+        for ln in (res.stdout or "").splitlines()
+        if ln.strip().startswith("package:")
+    )
+    if not pkgs:
+        return False, "No third-party apps found."
+    return True, pkgs
+
+
 def _parse_hotkey(combo: str) -> tuple[frozenset[str], str]:
     parts = [p.strip().lower() for p in (combo or "ctrl+alt+t").split("+") if p.strip()]
     mods: set[str] = set()
