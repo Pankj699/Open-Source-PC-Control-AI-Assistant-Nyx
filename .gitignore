@@ -12,6 +12,7 @@ models/
 __pycache__/
 *.py[cod]
 *.log
+nyx_crash.log
 .vscode/
 .idea/
 

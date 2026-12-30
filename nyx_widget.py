@@ -12,7 +12,12 @@ from pathlib import Path
 if sys.stdout is None:
     sys.stdout = open(os.devnull, "w", encoding="utf-8")
 if sys.stderr is None:
-    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    sys.stderr = open(str(Path(__file__).resolve().parent / "nyx_crash.log"), "a", encoding="utf-8")
+try:
+    import faulthandler
+    faulthandler.enable(file=sys.stderr, all_threads=True)
+except Exception:
+    pass
 
 import sounddevice as sd
 import keyboard
@@ -274,6 +279,7 @@ class NyxController(QObject):
         self.tab_pill.switch_to_pc.connect(self.toggle_tablet_keyboard)
 
         self.worker: AgentWorker | None = None
+        self._retired_workers: list[AgentWorker] = []
         self._last_was_voice = False
         self._is_recording = False
         self._audio_chunks: list[bytes] = []
@@ -634,12 +640,21 @@ class NyxController(QObject):
             self.hud.chat.add("you", "🎤 Voice instruction")
             self._start_worker(audio_bytes=buf.getvalue())
 
+    def _retire_worker(self, w: AgentWorker | None) -> None:
+        if w is None:
+            return
+        if w.isRunning():
+            self._retired_workers.append(w)
+            w.finished.connect(lambda _w=w: self._retired_workers.remove(_w) if _w in self._retired_workers else None)
+
     def _start_worker(
         self,
         prompt: str = "",
         audio_bytes: bytes | None = None,
         file_paths: list[str] | None = None,
     ):
+        if self.worker is not None:
+            self._retire_worker(self.worker)
         self.cat.set_state("thinking")
         self.hud.set_busy(True)
         self.hud.chat.set_status("thinking")
@@ -654,7 +669,9 @@ class NyxController(QObject):
 
     def handle_stop(self):
         if self.worker and self.worker.isRunning():
-            self.worker.request_cancel()
+            old = self.worker
+            old.request_cancel()
+            self._retire_worker(old)
             self.worker = None
             self.cat.set_state("idle")
             self.hud.set_busy(False)
