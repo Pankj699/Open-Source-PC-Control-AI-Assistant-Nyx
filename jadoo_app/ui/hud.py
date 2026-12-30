@@ -543,6 +543,111 @@ class Chip(QPushButton):
         HoverFX(self, 13.0, 0.7)
 
 
+_SLASH_ACTIONS: list[tuple[str, str, str, str]] = [
+    ("/ss", "Take device screenshot & open on PC", "prompt", "Take SS from the connected device and open in PC"),
+    ("/adb", "Check connected ADB devices", "prompt", "Check how many adb devices are connected"),
+    ("/pair", "Pair wireless ADB device (ip:port, code)", "fill", "Connect device with pairing code "),
+    ("/install", "Install latest APK from D:\\Downloads", "prompt", "Install latest APK from D:\\Downloads on connected device"),
+    ("/record", "Start device screen recording", "prompt", "Start screen recording on connected device"),
+    ("/stoprec", "Stop recording & pull video to PC", "prompt", "Stop recording and pull video to PC"),
+    ("/timing", "Check Superworks current timing", "prompt", "Check my current timing on Superworks"),
+    ("/tablet", "Switch PC ↔ Tablet keyboard & mouse", "action", "tablet"),
+    ("/new", "Start a fresh chat", "action", "new"),
+]
+
+
+class SlashPopup(QFrame):
+    """Inline quick-action & recent-prompt picker triggered by typing `/`."""
+
+    picked = Signal(str, str)   # action_kind, payload
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet(
+            "SlashPopup { background: #14151a; border: 1px solid #2b2e37; border-radius: 12px; }"
+        )
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(6, 6, 6, 6)
+        self._lay.setSpacing(2)
+        self._items: list[tuple[str, str, str, str]] = []
+        self._rows: list[QPushButton] = []
+        self._idx = 0
+        self.hide()
+
+    def refresh(self, raw_text: str, history: list[str]) -> None:
+        if not raw_text.startswith("/"):
+            self.hide()
+            return
+        q = raw_text[1:].strip().lower()
+        candidates: list[tuple[str, str, str, str]] = []
+        seen: set[str] = set()
+        for h in reversed(history):
+            hs = h.strip()
+            if not hs or hs in seen or hs.startswith("/"):
+                continue
+            seen.add(hs)
+            short = hs.replace("\n", " ")
+            if len(short) > 42:
+                short = short[:39] + "…"
+            candidates.append(("↺", short, "prompt", hs))
+            if len(candidates) >= 5:
+                break
+        candidates.extend(_SLASH_ACTIONS)
+
+        if q:
+            matched = [
+                it for it in candidates
+                if q in it[0].lower() or q in it[1].lower() or q in it[3].lower()
+            ]
+        else:
+            matched = candidates
+        matched = matched[:7]
+        if not matched:
+            self.hide()
+            return
+
+        self._items = matched
+        self._idx = 0
+        while self._lay.count():
+            w = self._lay.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        self._rows.clear()
+        for i, (tag, desc, kind, payload) in enumerate(matched):
+            btn = QPushButton(f"  {tag:<9} {desc}")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.setFont(theme.sans(8.8))
+            btn.clicked.connect(lambda _c=False, k=kind, p=payload: self.picked.emit(k, p))
+            self._lay.addWidget(btn)
+            self._rows.append(btn)
+        self._apply_highlight()
+        self.show()
+
+    def move_selection(self, delta: int) -> None:
+        if not self._rows:
+            return
+        self._idx = (self._idx + delta) % len(self._rows)
+        self._apply_highlight()
+
+    def current_item(self) -> tuple[str, str] | None:
+        if 0 <= self._idx < len(self._items):
+            _tag, _desc, kind, payload = self._items[self._idx]
+            return kind, payload
+        return None
+
+    def _apply_highlight(self) -> None:
+        for i, btn in enumerate(self._rows):
+            sel = (i == self._idx)
+            bg = "rgba(255,255,255,0.10)" if sel else "transparent"
+            col = LIME_HEX if sel else TEXT_HEX
+            btn.setStyleSheet(
+                f"QPushButton {{ text-align: left; background: {bg}; color: {col}; "
+                f"border: none; border-radius: 7px; padding: 5px 8px; }}"
+                f"QPushButton:hover {{ background: rgba(255,255,255,0.08); }}"
+            )
+
+
 class ChatPage(QWidget):
     submitted = Signal(str)
     stop_clicked = Signal()
@@ -553,6 +658,7 @@ class ChatPage(QWidget):
     attach_clicked = Signal()
     files_pasted = Signal(list)
     submitted_files = Signal(str, list)
+    tablet_clicked = Signal()
 
     def __init__(self, cat_name: str, starters: tuple[str, list] | None = None):
         super().__init__()
@@ -627,8 +733,9 @@ class ChatPage(QWidget):
 
         self.input = FocusLineEdit()
         self.input.setFont(theme.sans(10))
-        self.input.setPlaceholderText(f"Message {cat_name}…")
-        self.input.returnPressed.connect(self._send)
+        self.input.setPlaceholderText(f"Message {cat_name}… (type / for quick actions)")
+        self.input.returnPressed.connect(self._on_return_pressed)
+        self.input.textChanged.connect(self._on_input_changed)
         self.mic = IconButton("mic", 30)
         self.mic.setToolTip("Talk")
         self.mic.clicked.connect(self.mic_clicked)
@@ -650,11 +757,15 @@ class ChatPage(QWidget):
         self.attach_lay.setSpacing(6)
         self.attach_row.hide()
 
+        self.slash_popup = SlashPopup(self)
+        self.slash_popup.picked.connect(self._run_slash_item)
+
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 12, 14, 14)
         lay.setSpacing(8)
         lay.addLayout(head)
         lay.addWidget(self.scroll, 1)
+        lay.addWidget(self.slash_popup)
         lay.addWidget(self.attach_row)
         lay.addWidget(_field(self.input, self.attach, self.mic, send))
 
@@ -664,7 +775,36 @@ class ChatPage(QWidget):
     def set_cat_name(self, cat_name: str) -> None:
         self.cat_name = cat_name
         self.name_lbl.setText(cat_name)
-        self.input.setPlaceholderText(f"Message {cat_name}…")
+        self.input.setPlaceholderText(f"Message {cat_name}… (type / for quick actions)")
+
+    def _on_input_changed(self, text: str) -> None:
+        self.slash_popup.refresh(text, self.input._history)
+
+    def _on_return_pressed(self) -> None:
+        if self.slash_popup.isVisible():
+            cur = self.slash_popup.current_item()
+            if cur is not None:
+                self._run_slash_item(*cur)
+                return
+        self._send()
+
+    def _run_slash_item(self, kind: str, payload: str) -> None:
+        self.slash_popup.hide()
+        if kind == "action":
+            self.input.clear()
+            if payload == "tablet":
+                self.tablet_clicked.emit()
+            elif payload == "new":
+                self.clear_clicked.emit()
+            return
+        if kind == "fill":
+            self.input.setText(payload)
+            self.input.setCursorPosition(len(payload))
+            self.input.setFocus()
+            return
+        # kind == "prompt": fill & send
+        self.input.setText(payload)
+        self._send()
 
     def set_starters(self, hint: str, chips: list[tuple[str, str]]) -> None:
         """The empty chat's hint and suggestions (in the chosen language)."""
@@ -866,28 +1006,45 @@ class ChatPage(QWidget):
         # of trying to paste their (empty) text into the box.
         from PySide6.QtCore import QEvent, Qt as _Qt
 
-        if (obj is self.input and event.type() == QEvent.KeyPress
-                and event.key() == _Qt.Key_V
-                and event.modifiers() & _Qt.ControlModifier):
-            mime = QGuiApplication.clipboard().mimeData()
-            if mime is not None and mime.hasUrls():
-                paths = [u.toLocalFile() for u in mime.urls() if u.toLocalFile()]
-                if paths:
-                    self.files_pasted.emit(paths)
+        if obj is self.input and event.type() == QEvent.KeyPress:
+            if self.slash_popup.isVisible():
+                if event.key() == _Qt.Key_Up:
+                    self.slash_popup.move_selection(-1)
                     return True
-            if mime is not None and mime.hasImage():
-                import tempfile
-                import time as _t
-
-                img = QGuiApplication.clipboard().image()
-                if not img.isNull():
-                    tmp_p = (
-                        tempfile.gettempdir().replace("\\", "/")
-                        + f"/nyx_clip_{int(_t.time() * 1000)}.png"
-                    )
-                    if img.save(tmp_p, "PNG"):
-                        self.files_pasted.emit([tmp_p])
+                if event.key() == _Qt.Key_Down:
+                    self.slash_popup.move_selection(1)
+                    return True
+                if event.key() == _Qt.Key_Escape:
+                    self.slash_popup.hide()
+                    return True
+                if event.key() == _Qt.Key_Tab:
+                    cur = self.slash_popup.current_item()
+                    if cur is not None and cur[0] in ("prompt", "fill"):
+                        self.slash_popup.hide()
+                        self.input.setText(cur[1])
+                        self.input.setCursorPosition(len(cur[1]))
+                    return True
+            if (event.key() == _Qt.Key_V
+                    and event.modifiers() & _Qt.ControlModifier):
+                mime = QGuiApplication.clipboard().mimeData()
+                if mime is not None and mime.hasUrls():
+                    paths = [u.toLocalFile() for u in mime.urls() if u.toLocalFile()]
+                    if paths:
+                        self.files_pasted.emit(paths)
                         return True
+                if mime is not None and mime.hasImage():
+                    import tempfile
+                    import time as _t
+
+                    img = QGuiApplication.clipboard().image()
+                    if not img.isNull():
+                        tmp_p = (
+                            tempfile.gettempdir().replace("\\", "/")
+                            + f"/nyx_clip_{int(_t.time() * 1000)}.png"
+                        )
+                        if img.save(tmp_p, "PNG"):
+                            self.files_pasted.emit([tmp_p])
+                            return True
         return super().eventFilter(obj, event)
 
 
@@ -2044,6 +2201,7 @@ class Hud(QWidget):
     attach_clicked = Signal()
     files_pasted = Signal(list)
     submitted_files = Signal(str, list)
+    tablet_clicked = Signal()
     dropped = Signal(list)
 
     def __init__(self, cat, settings, memory, tester):

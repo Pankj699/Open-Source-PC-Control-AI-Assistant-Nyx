@@ -289,6 +289,7 @@ class NyxController(QObject):
         self.hud.mic_clicked.connect(self.toggle_talk)
         self.hud.history_clicked.connect(self.show_history_menu)
         self.hud.clear_clicked.connect(self.reset_session)
+        self.hud.chat.tablet_clicked.connect(self.toggle_tablet_keyboard)
         self.hud.settings_saved.connect(self._on_settings_saved)
         self.hud.confirm_answered.connect(self._on_confirm_answered)
         self.hud.settings.hotkey_capture.connect(self._on_hotkey_capture)
