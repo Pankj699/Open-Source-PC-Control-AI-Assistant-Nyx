@@ -553,11 +553,25 @@ class Chip(QPushButton):
         HoverFX(self, 13.0, 0.7)
 
 
-_SLASH_ACTIONS: list[tuple[str, str, str, str]] = [
+_SLASH_ACTIONS: list[tuple[str, str, str, object]] = [
     ("/ss", "Take device screenshot & open on PC", "prompt", "Take SS from the connected device and open in PC"),
     ("/adb", "Check connected ADB devices", "prompt", "Check how many adb devices are connected"),
-    ("/pair", "Pair wireless ADB device (ip:port, code)", "fill", "Connect device with pairing code "),
-    ("/install", "Install latest APK from D:\\Downloads", "prompt", "Install latest APK from D:\\Downloads on connected device"),
+    ("/pair", "Pair wireless ADB device (asks IP & code)", "ask", (
+        "Share the wireless ADB IP:port and 6-digit pairing code (e.g. 192.168.0.14:33985, 653620):",
+        "Connect device with pairing code {answer}",
+    )),
+    ("/install", "Install build APK (asks folder or .apk path)", "ask", (
+        "Which build folder or .apk path should I install on the connected device? (You can also paste or drop the .apk)",
+        "Install the APK from {answer} on the connected Android device (if {answer} is a folder, find the newest .apk inside it and install it).",
+    )),
+    ("/open", "Open folder or file (asks name/path)", "ask", (
+        "Which folder name or file path should I open?",
+        "Find and open {answer}",
+    )),
+    ("/dm", "Send Superworks DM (asks person & message)", "ask", (
+        "Who on Superworks should I message, and what should I say?",
+        "Send Superworks DM: {answer}",
+    )),
     ("/record", "Start device screen recording", "prompt", "Start screen recording on connected device"),
     ("/stoprec", "Stop recording & pull video to PC", "prompt", "Stop recording and pull video to PC"),
     ("/timing", "Check Superworks current timing", "prompt", "Check my current timing on Superworks"),
@@ -569,7 +583,7 @@ _SLASH_ACTIONS: list[tuple[str, str, str, str]] = [
 class SlashPopup(QFrame):
     """Inline quick-action & recent-prompt picker triggered by typing `/`."""
 
-    picked = Signal(str, str)   # action_kind, payload
+    picked = Signal(str, object)   # action_kind, payload
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -612,7 +626,7 @@ class SlashPopup(QFrame):
             other = [
                 it for it in candidates
                 if it not in cmd_prefix
-                and (q in it[0].lower() or q in it[1].lower() or q in it[3].lower())
+                and (q in it[0].lower() or q in it[1].lower() or q in str(it[3]).lower())
             ]
             matched = cmd_prefix + other
         else:
@@ -647,7 +661,7 @@ class SlashPopup(QFrame):
         self._idx = (self._idx + delta) % len(self._rows)
         self._apply_highlight()
 
-    def current_item(self) -> tuple[str, str] | None:
+    def current_item(self) -> tuple[str, object] | None:
         if 0 <= self._idx < len(self._items):
             _tag, _desc, kind, payload = self._items[self._idx]
             return kind, payload
@@ -789,6 +803,7 @@ class ChatPage(QWidget):
 
         self._typer = QTimer(self, interval=20, timeout=self._type_step)
         self._last_who = ""
+        self._pending_ask_template: str | None = None
 
     def set_cat_name(self, cat_name: str) -> None:
         self.cat_name = cat_name
@@ -816,23 +831,34 @@ class ChatPage(QWidget):
                 return
         self._send()
 
-    def _run_slash_item(self, kind: str, payload: str) -> None:
+    def _run_slash_item(self, kind: str, payload: object) -> None:
         self.slash_popup.hide()
         self.input.slash_active = False
         if kind == "action":
             self.input.clear()
+            self._pending_ask_template = None
+            self.input.setPlaceholderText(f"Message {self.cat_name}… (type / for quick actions)")
             if payload == "tablet":
                 self.tablet_clicked.emit()
             elif payload == "new":
                 self.clear_clicked.emit()
             return
+        if kind == "ask":
+            question, template = payload  # type: ignore[misc]
+            self.input.clear()
+            self._pending_ask_template = str(template)
+            self.add("cat", str(question), animate=True)
+            self.input.setPlaceholderText("Type your answer…")
+            self.input.setFocus()
+            return
         if kind == "fill":
-            self.input.setText(payload)
-            self.input.setCursorPosition(len(payload))
+            s = str(payload)
+            self.input.setText(s)
+            self.input.setCursorPosition(len(s))
             self.input.setFocus()
             return
         # kind == "prompt": fill & send
-        self.input.setText(payload)
+        self.input.setText(str(payload))
         self._send()
 
     def set_starters(self, hint: str, chips: list[tuple[str, str]]) -> None:
@@ -1024,11 +1050,23 @@ class ChatPage(QWidget):
         if attached:
             self.input.clear()
             self.clear_attachments()
-            self.submitted_files.emit(text, attached)
+            if self._pending_ask_template:
+                tpl = self._pending_ask_template
+                self._pending_ask_template = None
+                self.input.setPlaceholderText(f"Message {self.cat_name}… (type / for quick actions)")
+                self.submitted_files.emit(tpl.format(answer=text or ", ".join(attached)), attached)
+            else:
+                self.submitted_files.emit(text, attached)
         elif text:
             self.input.record_history(text)
             self.input.clear()
-            self.submitted.emit(text)
+            if self._pending_ask_template:
+                tpl = self._pending_ask_template
+                self._pending_ask_template = None
+                self.input.setPlaceholderText(f"Message {self.cat_name}… (type / for quick actions)")
+                self.submitted.emit(tpl.format(answer=text))
+            else:
+                self.submitted.emit(text)
 
     def eventFilter(self, obj, event) -> bool:
         # Ctrl+V with files copied in Explorer attaches those files, instead
