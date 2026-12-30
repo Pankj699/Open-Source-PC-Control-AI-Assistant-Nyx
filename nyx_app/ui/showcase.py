@@ -1,8 +1,8 @@
-"""The Show panel: when you ask Jadoo to spin a wheel, flip a coin, roll a die
+"""The Show panel: when you ask Nyx to spin a wheel, flip a coin, roll a die
 or chart some numbers, he doesn't just answer in words — he opens this panel
 and actually does it, animated.
 
-The result is decided by the `show` tool BEFORE the animation starts (so Jadoo
+The result is decided by the `show` tool BEFORE the animation starts (so Nyx
 can talk about it in his reply); the wheel/coin/die then lands exactly there.
 "Again" re-runs locally and tells the brain nothing — it's just for fun.
 """
@@ -29,7 +29,7 @@ def spin_spec(kind: str, options: list[str] | None = None, labels: list[str] | N
               values: list[float] | None = None, style: str = "bar", sides: int = 6,
               title: str = "") -> dict:
     """Build (and pre-decide) what the panel will show. Raises ValueError when
-    the brain sends something that can't be shown; the message is for Jadoo."""
+    the brain sends something that can't be shown; the message is for Nyx."""
     kind = (kind or "").lower().strip()
     if kind == "wheel":
         opts = [str(o).strip()[:40] for o in (options or []) if str(o).strip()]

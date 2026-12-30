@@ -1,11 +1,11 @@
 """Who lives in this install.
 
-Jadoo ships with the app. But the engine is character-driven: every colour,
+Nyx ships with the app. But the engine is character-driven: every colour,
 name, pronoun and accessory the rig and UI use comes from the dict below —
 so a custom character is just data.
 
 To reskin your install, drop a CHARACTER.json next to main.py. Any keys you
-provide deep-merge over Jadoo's defaults, so a minimal file only needs the
+provide deep-merge over Nyx's defaults, so a minimal file only needs the
 bits you want to change:
 
     {"name": "Mochi", "folder": "Mochi", "accent": [255, 170, 60],
@@ -21,9 +21,9 @@ import json
 from pathlib import Path
 
 CHARACTERS: dict[str, dict] = {
-    "jadoo": {
-        "name": "Jadoo",
-        "folder": "Jadoo",                 # %APPDATA%\Jadoo, %LOCALAPPDATA%\Jadoo
+    "nyx": {
+        "name": "Nyx",
+        "folder": "Nyx",                 # %APPDATA%\Nyx, %LOCALAPPDATA%\Nyx
         "fur_word": "black",
         "pronouns": ("he", "him", "his"),
         "accent": (186, 226, 92),         # his lime: eyes, UI, glow
@@ -31,7 +31,7 @@ CHARACTERS: dict[str, dict] = {
         "icon": "icon.png",
         "ribbon": False,
         "personality": "",                # config.py keeps its own default
-        "wake_words": ("jadoo", "jaddu", "jadu", "jado", "jadhoo", "jadooo"),
+        "wake_words": ("nyx", "jaddu", "jadu", "jado", "jadhoo", "nyxo"),
         "wake_stem": "jad",
         # the rig's shading ramp, dark fur
         "fur": {"LIT": (94, 98, 124), "MID": (42, 43, 56), "SHADE": (16, 16, 21),
@@ -70,9 +70,9 @@ def icon_path(root: Path | None = None) -> Path:
 def character_key(root: Path | None = None) -> str:
     try:
         key = (root or _root()).joinpath("CHARACTER").read_text(encoding="utf-8").strip().lower()
-        return key if key in CHARACTERS else "jadoo"
+        return key if key in CHARACTERS else "nyx"
     except OSError:
-        return "jadoo"
+        return "nyx"
 
 
 def _tuplify(value):
@@ -98,7 +98,7 @@ def load_custom(root: Path | None = None) -> dict | None:
     if not isinstance(data, dict) or not data.get("name"):
         return None
     merged: dict = {}
-    for key, default in CHARACTERS["jadoo"].items():
+    for key, default in CHARACTERS["nyx"].items():
         if isinstance(default, dict):
             merged[key] = {**default, **_tuplify(data.get(key, {}))}
         else:

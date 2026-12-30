@@ -1,4 +1,4 @@
-"""Jadoo on your desktop: animation brain, powers and movement physics.
+"""Nyx on your desktop: animation brain, powers and movement physics.
 
 Every 16 ms (~60 fps) the widget:
   1. moves the window (being thrown, teleporting)
@@ -61,7 +61,7 @@ class CatWidget(QWidget):
     double_clicked = Signal()
     menu_requested = Signal(QPoint)
     moved = Signal()
-    dropped = Signal(list)               # file paths dropped onto Jadoo
+    dropped = Signal(list)               # file paths dropped onto Nyx
 
     def __init__(self, scale: float = 1.0, can_wander: Callable[[], bool] = lambda: True):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint

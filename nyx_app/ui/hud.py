@@ -1,4 +1,4 @@
-"""Jadoo's HUD: one panel pinned above his head.
+"""Nyx's HUD: one panel pinned above his head.
 
 It follows him in real time and morphs between pages:
 
@@ -47,7 +47,7 @@ from .cat_rig import Spring
 from .theme import DIM_HEX, FAINT_HEX, LIME_HEX, TEXT_HEX
 
 CANVAS_W, CANVAS_H = 460, 620
-GAP = 4            # between the panel's pointer and Jadoo's head
+GAP = 4            # between the panel's pointer and Nyx's head
 POINTER = 8
 
 
@@ -416,7 +416,7 @@ class BubblePage(QWidget):
 
 
 class TypingDots(QWidget):
-    """Three dots that bounce in turn while Jadoo is thinking."""
+    """Three dots that bounce in turn while Nyx is thinking."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1512,14 +1512,14 @@ class SettingsPage(QWidget):
         self.lang_pick.changed.connect(lambda v: self._set("language", v))
         you.add(_row("Language", self.lang_pick))
 
-        jadoo = Card()
+        nyx = Card()
         self.avatar_pick = Segmented(
             [("spidyy", "Spidyy"), ("nyx", "Nyx")],
             getattr(self.s, "avatar", "spidyy"),
             small=True,
         )
         self.avatar_pick.changed.connect(self._set_avatar)
-        jadoo.add(_row("Avatar", self.avatar_pick))
+        nyx.add(_row("Avatar", self.avatar_pick))
         self.scale = QSlider(Qt.Horizontal)
         self.scale.setRange(70, 150)
         self.scale.setSingleStep(5)
@@ -1536,11 +1536,11 @@ class SettingsPage(QWidget):
         self.scale.sliderReleased.connect(lambda: self._set("scale", self.scale.value() / 100))
         self.scale.valueChanged.connect(
             lambda v: None if self.scale.isSliderDown() else self._set("scale", v / 100))
-        jadoo.add(_row("Size", self.scale))
-        jadoo.add(self._toggle("wander", "Wander around"))
-        jadoo.add(self._toggle("dnd_fullscreen", "Hide in fullscreen"))
-        jadoo.add(self._toggle("morning_briefing", "Daily briefing"))
-        jadoo.add(self._toggle("seasonal_effect", "Seasonal effects", "Snow, rain, petals, and leaves by month"))
+        nyx.add(_row("Size", self.scale))
+        nyx.add(self._toggle("wander", "Wander around"))
+        nyx.add(self._toggle("dnd_fullscreen", "Hide in fullscreen"))
+        nyx.add(self._toggle("morning_briefing", "Daily briefing"))
+        nyx.add(self._toggle("seasonal_effect", "Seasonal effects", "Snow, rain, petals, and leaves by month"))
 
         priv = Card()
         priv.add(self._toggle("learn_enabled", "Learn from chats"))
@@ -1589,7 +1589,7 @@ class SettingsPage(QWidget):
             lambda v: None if self.tab_sens.isSliderDown() else self._set("tablet_sensitivity", v / 100))
         tab_card.add(_row("Mouse speed", self.tab_sens))
 
-        for title, card in (("YOU", you), (self.s.cat_name.upper(), jadoo), ("PRIVACY", priv),
+        for title, card in (("YOU", you), (self.s.cat_name.upper(), nyx), ("PRIVACY", priv),
                             ("SHORTCUTS", keys), ("CONNECTED TABLET", tab_card)):
             lay.addWidget(_section(title))
             lay.addWidget(card)
@@ -1700,7 +1700,7 @@ class SettingsPage(QWidget):
                                f"Talk to {CURRENT['pronouns'][1]} hands-free"))
         voice.add(self._toggle("wake_offline", "Offline wake word (Vosk)",
                                "No audio sent to Google to check for his name; needs the "
-                               "small Vosk model in %APPDATA%\\Jadoo\\models\\vosk-model-small-en-us-0.15"))
+                               "small Vosk model in %APPDATA%\\Nyx\\models\\vosk-model-small-en-us-0.15"))
 
         control = Card()
         control.add(self._toggle("gui_automation", "GUI control",
@@ -2314,7 +2314,7 @@ class Hud(QWidget):
                              "clipboard", "dashboard")
 
     def say(self, text: str, seconds: float | None = None) -> None:
-        """Show a line above Jadoo. If a panel is open, it goes in the chat."""
+        """Show a line above Nyx. If a panel is open, it goes in the chat."""
         if self.is_open():
             return
         w, h = self.bubble.set_text(text)
@@ -2442,7 +2442,7 @@ class Hud(QWidget):
         return QRectF(x, y, w, h)
 
     def follow(self) -> None:
-        """Pin the canvas so the panel sits just above (or below) Jadoo's head."""
+        """Pin the canvas so the panel sits just above (or below) Nyx's head."""
         a = self.cat.head_anchor()
         scr = (QGuiApplication.screenAt(a) or QGuiApplication.primaryScreen()).availableGeometry()
         need = self.target[1] + POINTER + GAP + 6
@@ -2649,7 +2649,7 @@ class Hud(QWidget):
         path = QPainterPath()
         radius = min(16.0, r.height() / 2)
         path.addRoundedRect(r, radius, radius)
-        # pointer toward Jadoo's head
+        # pointer toward Nyx's head
         anchor = self.mapFromGlobal(self.cat.head_anchor())
         px = min(max(anchor.x(), r.left() + 18), r.right() - 18)
         tri = QPainterPath()
@@ -2674,7 +2674,7 @@ class Hud(QWidget):
 
 # ================================================================ radial menu
 class RadialMenu(QWidget):
-    """Icons that fan out in an arc above Jadoo's head."""
+    """Icons that fan out in an arc above Nyx's head."""
 
     def __init__(self, items: list[tuple[str, str, object]]):
         super().__init__(None, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)

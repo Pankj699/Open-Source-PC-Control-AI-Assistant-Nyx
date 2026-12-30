@@ -28,11 +28,11 @@ else:
     winsound = None
     win32com = None
 
-from jadoo_app.config import Settings
-from jadoo_app.tab_keyboard import TabletKeyboardBridge, get_tablet_screen_size
-from jadoo_app.ui import fonts
-from jadoo_app.ui.cat import CatWidget
-from jadoo_app.ui.hud import Hud, RadialMenu, TabletModePill, TabletTouchOverlay
+from nyx_app.config import Settings
+from nyx_app.tab_keyboard import TabletKeyboardBridge, get_tablet_screen_size
+from nyx_app.ui import fonts
+from nyx_app.ui.cat import CatWidget
+from nyx_app.ui.hud import Hud, RadialMenu, TabletModePill, TabletTouchOverlay
 from nyx_agent import (
     PROVIDERS,
     CONFIG_PATH,
@@ -81,7 +81,7 @@ def speak_text_async(text: str, cute: bool = True):
 
 
 class MemoryShim:
-    """Minimal memory interface expected by Jadoo's Hud & SettingsPage."""
+    """Minimal memory interface expected by Nyx's Hud & SettingsPage."""
 
     def __init__(self, settings: Settings):
         self._s = settings
@@ -150,8 +150,8 @@ class AgentWorker(QThread):
             self.finished_signal.emit(False, f"Error: {exc}")
 
 
-def sync_nyx_to_jadoo_settings(cfg: dict) -> Settings:
-    """Populate Jadoo's Settings object from nyx_config.json."""
+def sync_nyx_to_app_settings(cfg: dict) -> Settings:
+    """Populate Nyx's Settings object from nyx_config.json."""
     s = Settings()
     avatar = (cfg.get("avatar") or "spidyy").lower()
     s.avatar = "spidyy" if avatar == "spidyy" else "nyx"
@@ -203,8 +203,8 @@ def sync_nyx_to_jadoo_settings(cfg: dict) -> Settings:
     return s
 
 
-def sync_jadoo_settings_to_nyx(s: Settings) -> None:
-    """Persist Jadoo's Settings changes back into nyx_config.json."""
+def sync_app_settings_to_nyx(s: Settings) -> None:
+    """Persist Nyx's Settings changes back into nyx_config.json."""
     cfg = load_config()
     cfg["avatar"] = getattr(s, "avatar", "spidyy")
     cfg["cat_name"] = s.cat_name
@@ -247,7 +247,7 @@ def sync_jadoo_settings_to_nyx(s: Settings) -> None:
 
 
 class NyxController(QObject):
-    """Wires Jadoo's CatWidget, Hud, and RadialMenu to NyxAgent + WakeWordListener."""
+    """Wires Nyx's CatWidget, Hud, and RadialMenu to NyxAgent + WakeWordListener."""
 
     _hotkey_fired = Signal(str)
 
@@ -255,7 +255,7 @@ class NyxController(QObject):
         super().__init__()
         self.app = app
         self.agent = NyxAgent()
-        self.settings = sync_nyx_to_jadoo_settings(self.agent.cfg)
+        self.settings = sync_nyx_to_app_settings(self.agent.cfg)
         self._active_avatar = getattr(self.settings, "avatar", "spidyy")
         self.memory = MemoryShim(self.settings)
 
@@ -279,7 +279,7 @@ class NyxController(QObject):
         self._audio_chunks: list[bytes] = []
         self._audio_stream = None
 
-        # Wire Jadoo Hud signals -> NyxAgent
+        # Wire Nyx Hud signals -> NyxAgent
         self.hud.submitted.connect(self.handle_send)
         self.hud.submitted_files.connect(self.handle_send_files)
         self.hud.attach_clicked.connect(self.handle_attach)
@@ -744,7 +744,7 @@ class NyxController(QObject):
 
     def _on_settings_saved(self):
         new_av = getattr(self.settings, "avatar", "spidyy")
-        sync_jadoo_settings_to_nyx(self.settings)
+        sync_app_settings_to_nyx(self.settings)
         if new_av != self._active_avatar:
             import subprocess
             self._clear_hotkeys()

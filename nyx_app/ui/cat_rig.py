@@ -1,4 +1,4 @@
-"""Jadoo's body in 2.5D, built like a real (cartoon) cat.
+"""Nyx's body in 2.5D, built like a real (cartoon) cat.
 
 Skeleton, in the cat's own side-on plane (f = forward, y = up is negative):
 
@@ -27,11 +27,11 @@ from PySide6.QtGui import (QColor, QFont, QImage, QLinearGradient, QPainter, QPa
 
 FUR = QColor(10, 10, 12)
 FUR_FAR = QColor(27, 27, 32)           # (kept for callers) far-side limbs
-# Jadoo is lit like a vinyl figure: one soft key light up and to his left, a
+# Nyx is lit like a vinyl figure: one soft key light up and to his left, a
 # cool rim light from behind on the right. Black fur can't get darker, so
 # the lit side lifts toward a blue-charcoal and the shadows stay true black.
 # fur and eye colours come from whichever character this install is
-# (Jadoo: black fur, lime eyes. A custom character: whatever its json says.)
+# (Nyx: black fur, lime eyes. A custom character: whatever its json says.)
 from ..character import CURRENT as _CHAR          # noqa: E402
 
 _FUR, _EYES = _CHAR["fur"], _CHAR["eyes"]
@@ -67,7 +67,7 @@ _SHK = float(_FACE["SHADOW_K"])
 
 
 def _shadow(alpha) -> QColor:
-    """A soft body shadow. Pitch black on Jadoo; on a light-furred character the same
+    """A soft body shadow. Pitch black on Nyx; on a light-furred character the same
     shadows are lighter and lavender-tinted, so she stays soft, not sooty."""
     return QColor(_SH[0], _SH[1], _SH[2], max(0, min(255, int(alpha * _SHK))))
 RIBBON = bool(_CHAR["ribbon"])
@@ -312,7 +312,7 @@ EAR_FRONT = 0.35 + 0.65 * math.cos(math.radians(EAR_PHI * 0.6))
 # ---------------------------------------------------------------- body
 def draw_cat(p: QPainter, pose: Pose, origin: QPointF, scale: float,
              geo: dict | None = None) -> tuple[list[Paw], QPointF]:
-    """Paint Jadoo. Returns his paws and the top of his head, in widget
+    """Paint Nyx. Returns his paws and the top of his head, in widget
     coordinates (for paw prints and for pinning the HUD above him)."""
     # he always faces you: a gentle three-quarter turn at most, never side-on
     yaw = math.radians(max(-MAX_TURN, min(MAX_TURN, pose.yaw * MAX_TURN / 88.0)))
@@ -715,7 +715,7 @@ def draw_cat(p: QPainter, pose: Pose, origin: QPointF, scale: float,
     def leg_form(shape, lift_):
         """A leg that belongs to the body: at the top it is as dark as the
         chest it grows out of (so the two melt together, like the original
-        flat Jadoo), and it gently comes into the light toward the paw."""
+        flat Nyx), and it gently comes into the light toward the paw."""
         box = shape.boundingRect()
         g = QLinearGradient(QPointF(box.left(), box.top()), QPointF(box.left(), box.bottom()))
         def mix(c, k):
@@ -1606,7 +1606,7 @@ def _eyes(p: QPainter, pose: Pose, psi: float) -> None:
             p.setPen(Qt.NoPen)
             # iris: same lime, but with depth. Brighter toward the bottom where
             # light pools, a darker ring at the rim, and the shadow his upper
-            # lid casts. Still reads as Jadoo's flat lime from a distance.
+            # lid casts. Still reads as Nyx's flat lime from a distance.
             # 1. top to bottom: deep green under the brow, his lime through
             #    the middle, a bright pool of light at the bottom
             iris = QLinearGradient(QPointF(ex, ey - ry), QPointF(ex, ey + ry))

@@ -6,7 +6,7 @@ always says what happens next, and motion that explains (the progress fills,
 each step slides in, the finish draws its own check mark).
 
 Everything character-specific (name, fur, pronouns, accent) comes from the
-character dict, so a custom character introduces itself, not Jadoo.
+character dict, so a custom character introduces itself, not Nyx.
 """
 from __future__ import annotations
 

@@ -31,7 +31,7 @@ def check(new: str, attr: str, current: dict[str, str]) -> str:
         return f"{pretty(new)} is a Windows shortcut. Pick another."
     for other, value in current.items():
         if other != attr and value == new:
-            return f"{pretty(new)} is already used for something else in Jadoo."
+            return f"{pretty(new)} is already used for something else in Nyx."
     return ""
 
 

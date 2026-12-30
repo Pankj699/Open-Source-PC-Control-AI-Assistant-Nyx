@@ -1,4 +1,4 @@
-"""Jadoo's brain. Pick one in Settings → AI & Voice:
+"""Nyx's brain. Pick one in Settings → AI & Voice:
 
   gemini      Google Gemini (free key)          native REST API
   groq        Groq (free key, very fast)        OpenAI-compatible
@@ -7,12 +7,12 @@
   openai      OpenAI (paid key)                 OpenAI-compatible
   claude      Anthropic Claude (paid key)       native Messages API
 
-Jadoo keeps one conversation format internally (Anthropic-style content
+Nyx keeps one conversation format internally (Anthropic-style content
 blocks, see brain.py). Each provider translates it to its own API and
 back, and they all offer the same methods: chat, complete, vision,
 web_answer, test.
 
-Models change all the time, so unless you type one in Settings, Jadoo asks
+Models change all the time, so unless you type one in Settings, Nyx asks
 the provider which models this key can use and picks the best one.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 import httpx
 
-log = logging.getLogger("jadoo")
+log = logging.getLogger("nyx")
 
 API = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 KEY_URL = "https://aistudio.google.com/apikey"
@@ -473,8 +473,8 @@ PRESETS: dict[str, dict] = {
                "skip": ["audio", "realtime", "tts", "transcribe", "image", "embedding",
                         "search", "moderation", "dall", "whisper", "codex", "instruct"],
                "openai_params": True},
-    "cloud": {"label": "Jadoo Cloud", "tag": "subscription", "needs_key": True,
-              "base": "", "key_url": "", "key_hint": "Your Jadoo license key",
+    "cloud": {"label": "Nyx Cloud", "tag": "subscription", "needs_key": True,
+              "base": "", "key_url": "", "key_hint": "Your Nyx license key",
               "prefer": []},
     "claude": {"label": "Claude", "tag": "paid", "needs_key": True,
                "key_url": "https://console.anthropic.com/settings/keys",
@@ -489,7 +489,7 @@ BLURB = {
     "ollama": "Free · runs on this PC, works offline",
     "openai": "Paid · OpenAI's GPT models",
     "claude": "Paid · Anthropic's Claude models",
-    "cloud": "Your Jadoo subscription",
+    "cloud": "Your Nyx subscription",
 }
 TAG = {"groq": "free", "gemini": "free", "openrouter": "free", "ollama": "offline",
        "openai": "paid", "claude": "paid", "cloud": "subscription"}
@@ -694,7 +694,7 @@ class OpenAIProvider(_Base):
         if self.api_key:
             h["Authorization"] = f"Bearer {self.api_key}"
         if self.name == "openrouter":
-            h["X-Title"] = "Jadoo"
+            h["X-Title"] = "Nyx"
         return h
 
     @property
@@ -1025,7 +1025,7 @@ class ClaudeProvider(_Base):
 # ===================================================================== fallback
 class FallbackProvider:
     """The chosen brain first; when it's out of quota, overloaded or can't be
-    reached, the next brain you have a key for answers instead, so Jadoo never
+    reached, the next brain you have a key for answers instead, so Nyx never
     just stops. A brain that ran out rests for a while before it's tried again."""
 
     REST = {"rate": 15 * 60, "model_missing": 30 * 60, "connection": 60}
@@ -1128,7 +1128,7 @@ def make(name: str, key: str = "", model: str = "", base: str = ""):
 
 
 def backups(settings) -> list[str]:
-    """Other brains Jadoo can fall back to: ones you've added a key for."""
+    """Other brains Nyx can fall back to: ones you've added a key for."""
     if not getattr(settings, "auto_fallback", True):
         return []
     return [n for n in FALLBACK_ORDER

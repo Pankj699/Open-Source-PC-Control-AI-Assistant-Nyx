@@ -1,4 +1,4 @@
-"""The little now-playing HUD that sits beside Jadoo while music plays:
+"""The little now-playing HUD that sits beside Nyx while music plays:
 the album art on a spinning vinyl disc, the song, and a tiny equalizer.
 
 Click the disc to play/pause, double-click it to skip.
@@ -32,7 +32,7 @@ class NowPlaying(QWidget):
         self.on_toggle, self.on_next = on_toggle, on_next
         self.track = None
         self.art: QImage | None = None
-        self.side = 1                          # 1 = right of Jadoo, -1 = left
+        self.side = 1                          # 1 = right of Nyx, -1 = left
         self.angle = 0.0
         self.spin = Spring(0, 6, 1.0)          # revolutions per second
         self.alpha = Spring(0, 60, 1.0)

@@ -19,7 +19,7 @@ import queue
 import threading
 import time
 
-log = logging.getLogger("jadoo")
+log = logging.getLogger("nyx")
 
 
 # ------------------------------------------------------------ natural voices
@@ -140,7 +140,7 @@ ENV_STEP = 1 / 30       # one loudness reading per 33 ms: enough for a mouth
 
 def envelope(wav: bytes, step: float = ENV_STEP) -> tuple[list[float], float]:
     """How loud a WAV is over time, 0..1 per `step` seconds, plus its length in
-    seconds. This is what moves Jadoo's mouth in time with his real voice."""
+    seconds. This is what moves Nyx's mouth in time with his real voice."""
     import array
     import io
     import wave
@@ -307,7 +307,7 @@ class Speaker:
 PHANTOMS = {"", "you", "thank you", "thank you.", "thanks for watching!", "thanks for watching",
             "bye.", "bye", ".", "okay.", "salamat po.", "salamat."}
 LANG_HINT = {"Filipino": "tl"}         # English / Taglish: let Whisper detect it
-VOCAB = "Jadoo, Spotify, YouTube, Blender, VS Code, Discord, Chrome, Opera GX, Unity."
+VOCAB = "Nyx, Spotify, YouTube, Blender, VS Code, Discord, Chrome, Opera GX, Unity."
 
 
 def transcribe_whisper(wav: bytes, base: str, key: str, model: str,
@@ -401,12 +401,12 @@ class Listener:
 from .character import CURRENT as _CHAR
 
 # how speech engines tend to mishear the name (per character; see character.py)
-WAKE_WORDS = tuple(_CHAR.get("wake_words") or ("jadoo",))
+WAKE_WORDS = tuple(_CHAR.get("wake_words") or ("nyx",))
 _WAKE_STEM = str(_CHAR.get("wake_stem") or WAKE_WORDS[0][:3])
 
 
 def find_wake(text: str) -> tuple[bool, str]:
-    """('hey jadoo, open spotify') -> (True, 'open spotify'); any character's name."""
+    """('hey nyx, open spotify') -> (True, 'open spotify'); any character's name."""
     words = text.lower().replace(",", " ").replace(".", " ").split()
     for i, w in enumerate(words):
         if w in WAKE_WORDS or (w.startswith(_WAKE_STEM) and len(w) <= 5):
@@ -416,9 +416,9 @@ def find_wake(text: str) -> tuple[bool, str]:
 
 
 class WakeWord:
-    """Hands-free 'Hey Jadoo'. Listens in the background for short phrases;
+    """Hands-free 'Hey Nyx'. Listens in the background for short phrases;
     only phrases loud enough to be speech are sent to the speech service,
-    and only to check for his name. Paused while Jadoo talks or listens."""
+    and only to check for his name. Paused while Nyx talks or listens."""
 
     def __init__(self, on_wake, max_phrase: float = 4.0):
         self.on_wake = on_wake            # called with (command_text or "")
@@ -482,9 +482,9 @@ class WakeWord:
 
 # ------------------------------------------------- offline wake word (Vosk)
 # Ported from Nyx's wake_listener.py (MIT): Vosk + sounddevice listen on this
-# PC only, so no audio leaves the machine just to check for Jadoo's name. The
+# PC only, so no audio leaves the machine just to check for Nyx's name. The
 # command spoken after the wake phrase is captured to silence and handed
-# back as raw PCM for Jadoo's normal Whisper/Google transcription.
+# back as raw PCM for Nyx's normal Whisper/Google transcription.
 def pcm16_rms(chunk: bytes) -> float:
     import math
     import struct
@@ -515,7 +515,7 @@ def wake_phrases() -> tuple[str, ...]:
 
 
 class VoskWakeWord:
-    """Offline 'Hey Jadoo' via Vosk. Same interface as WakeWord.
+    """Offline 'Hey Nyx' via Vosk. Same interface as WakeWord.
 
     on_wake(command) fires with the transcribed command after the wake
     phrase, or "" if nothing usable followed (then the controller just
@@ -568,8 +568,8 @@ class VoskWakeWord:
         self._stop = True
 
     def _matches(self, text: str) -> bool:
-        """Whole-token phrase match: 'hey jadoo'/'jadoo' as words, never as a
-        substring ('jadoosawa' must not wake him)."""
+        """Whole-token phrase match: 'hey nyx'/'nyx' as words, never as a
+        substring ('nyxsawa' must not wake him)."""
         import re
 
         words = re.findall(r"[a-z']+", (text or "").lower())
@@ -682,5 +682,5 @@ class VoskWakeWord:
             text = (self.transcribe_pcm(raw, 16000) or "").strip()
         except Exception:
             return ""
-        hit, rest = find_wake(text)      # drop a leading "hey jadoo" from the prefix
+        hit, rest = find_wake(text)      # drop a leading "hey nyx" from the prefix
         return rest if hit else text

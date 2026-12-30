@@ -1,4 +1,4 @@
-"""Jadoo's own lines in English, Filipino and Taglish.
+"""Nyx's own lines in English, Filipino and Taglish.
 
 His AI replies follow the language setting through his persona (brain.py).
 These are the things he says by himself: waking up, focus mode, reminders...

@@ -44,9 +44,9 @@ def _migrate_legacy_data(base: Path, d: Path) -> None:
 
 
 def setup_logging() -> Path:
-    """Errors go to %APPDATA%\\Jadoo\\jadoo.log (never the API key)."""
-    path = data_dir() / "jadoo.log"
-    logger = logging.getLogger("jadoo")
+    """Errors go to %APPDATA%\\Nyx\\nyx.log (never the API key)."""
+    path = data_dir() / "nyx.log"
+    logger = logging.getLogger("nyx")
     if not logger.handlers:
         h = RotatingFileHandler(path, maxBytes=200_000, backupCount=1, encoding="utf-8")
         h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
@@ -65,10 +65,10 @@ class Settings:
     keys: dict = field(default_factory=dict)   # keys for the other brains
     model: str = ""                   # "" = automatic (best model the key can use)
     auto_fallback: bool = True        # out of quota? use another brain you have a key for
-    cloud_url: str = ""               # Jadoo Cloud (subscription server, see server/)
+    cloud_url: str = ""               # Nyx Cloud (subscription server, see server/)
     onboarded: bool = False           # finished the first-run welcome
-    auto_update: bool = True          # fetch new Jadoo versions quietly
-    update_url: str = ("https://raw.githubusercontent.com/Addurei/jadoo/main/"
+    auto_update: bool = True          # fetch new Nyx versions quietly
+    update_url: str = ("https://raw.githubusercontent.com/Addurei/nyx/main/"
                        "releases/latest.json")   # where new versions come from ("" = off)
     max_tokens: int = 1024
 
@@ -104,7 +104,7 @@ class Settings:
     tts_rate: int = 185
     voice: str = "amy"                # natural voice (amy | ryan | lessac) or "windows"
     cute_voice: bool = True           # a touch higher and brighter
-    wake_word: bool = False           # "Hey Jadoo" hands-free
+    wake_word: bool = False           # "Hey Nyx" hands-free
     wake_offline: bool = False        # Vosk on-PC wake word instead of Google (needs model in data_dir/models/)
 
     # focus companion
@@ -255,7 +255,7 @@ def load_settings() -> Settings:
         if CURRENT["name"].lower() != "kuro":
             s.cat_name = CURRENT["name"]
     if isinstance(s.update_url, str) and "/Addurei/kuro/" in s.update_url:
-        s.update_url = s.update_url.replace("/Addurei/kuro/", "/Addurei/jadoo/")
+        s.update_url = s.update_url.replace("/Addurei/kuro/", "/Addurei/nyx/")
     if not s.onboarded and cfg.exists() and s.ready:
         s.onboarded = True                # set up before the welcome existed
     from .providers import PRESETS

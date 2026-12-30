@@ -1,6 +1,6 @@
-"""Shared month-driven seasonal effects engine for Jadoo (CatWidget & Hud).
+"""Shared month-driven seasonal effects engine for Nyx (CatWidget & Hud).
 
-Seasons by month (override with JADOO_SEASON env var):
+Seasons by month (override with NYX_SEASON env var):
     12, 1, 2 -> winter   (drifting snow & 3D snow drifts)
     3, 4     -> spring   (sakura/blush petals & blossom bank)
     5, 6     -> summer   (golden/lime-gold fireflies & sun-rim shimmer)
@@ -90,7 +90,7 @@ class SeasonParticle:
 
 
 def current_season() -> str:
-    env = os.environ.get("JADOO_SEASON", "").strip().lower()
+    env = os.environ.get("NYX_SEASON", "").strip().lower()
     if env in VALID_SEASONS:
         return env
     month = datetime.now().month

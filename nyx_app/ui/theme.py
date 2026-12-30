@@ -1,5 +1,5 @@
 """Matte-black HUD look: colours, fonts, the panel painter, the moving
-border light and Jadoo's hand-drawn icons."""
+border light and Nyx's hand-drawn icons."""
 from __future__ import annotations
 
 import math
