@@ -295,12 +295,22 @@ class Field(QFrame):
 
 class FocusLineEdit(QLineEdit):
     focus_changed = Signal(bool)
+    tab_pressed = Signal()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._history: list[str] = []
         self._hist_idx: int = 0
         self._draft: str = ""
+        self.slash_active = False
+
+    def event(self, e):
+        from PySide6.QtCore import QEvent
+        if e.type() == QEvent.KeyPress and e.key() == Qt.Key_Tab and self.slash_active:
+            self.tab_pressed.emit()
+            e.accept()
+            return True
+        return super().event(e)
 
     def record_history(self, text: str) -> None:
         t = text.strip()
@@ -743,6 +753,7 @@ class ChatPage(QWidget):
         self.input.setPlaceholderText(f"Message {cat_name}… (type / for quick actions)")
         self.input.returnPressed.connect(self._on_return_pressed)
         self.input.textChanged.connect(self._on_input_changed)
+        self.input.tab_pressed.connect(self._on_tab_pressed)
         self.mic = IconButton("mic", 30)
         self.mic.setToolTip("Talk")
         self.mic.clicked.connect(self.mic_clicked)
@@ -786,9 +797,19 @@ class ChatPage(QWidget):
 
     def _on_input_changed(self, text: str) -> None:
         self.slash_popup.refresh(text, self.input._history)
+        self.input.slash_active = not self.slash_popup.isHidden()
+
+    def _on_tab_pressed(self) -> None:
+        if not self.slash_popup.isHidden():
+            cur = self.slash_popup.current_item()
+            if cur is not None and cur[0] in ("prompt", "fill"):
+                self.slash_popup.hide()
+                self.input.slash_active = False
+                self.input.setText(cur[1])
+                self.input.setCursorPosition(len(cur[1]))
 
     def _on_return_pressed(self) -> None:
-        if self.slash_popup.isVisible():
+        if not self.slash_popup.isHidden():
             cur = self.slash_popup.current_item()
             if cur is not None:
                 self._run_slash_item(*cur)
@@ -797,6 +818,7 @@ class ChatPage(QWidget):
 
     def _run_slash_item(self, kind: str, payload: str) -> None:
         self.slash_popup.hide()
+        self.input.slash_active = False
         if kind == "action":
             self.input.clear()
             if payload == "tablet":
@@ -1014,7 +1036,7 @@ class ChatPage(QWidget):
         from PySide6.QtCore import QEvent, Qt as _Qt
 
         if obj is self.input and event.type() == QEvent.KeyPress:
-            if self.slash_popup.isVisible():
+            if not self.slash_popup.isHidden():
                 if event.key() == _Qt.Key_Up:
                     self.slash_popup.move_selection(-1)
                     return True
@@ -1023,13 +1045,7 @@ class ChatPage(QWidget):
                     return True
                 if event.key() == _Qt.Key_Escape:
                     self.slash_popup.hide()
-                    return True
-                if event.key() == _Qt.Key_Tab:
-                    cur = self.slash_popup.current_item()
-                    if cur is not None and cur[0] in ("prompt", "fill"):
-                        self.slash_popup.hide()
-                        self.input.setText(cur[1])
-                        self.input.setCursorPosition(len(cur[1]))
+                    self.input.slash_active = False
                     return True
             if (event.key() == _Qt.Key_V
                     and event.modifiers() & _Qt.ControlModifier):
