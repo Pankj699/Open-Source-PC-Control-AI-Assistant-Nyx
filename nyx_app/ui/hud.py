@@ -595,10 +595,16 @@ class SlashPopup(QFrame):
         candidates.extend(_SLASH_ACTIONS)
 
         if q:
-            matched = [
-                it for it in candidates
-                if q in it[0].lower() or q in it[1].lower() or q in it[3].lower()
+            cmd_prefix = [
+                it for it in _SLASH_ACTIONS
+                if it[0].lower().startswith("/" + q)
             ]
+            other = [
+                it for it in candidates
+                if it not in cmd_prefix
+                and (q in it[0].lower() or q in it[1].lower() or q in it[3].lower())
+            ]
+            matched = cmd_prefix + other
         else:
             matched = candidates
         matched = matched[:7]
@@ -614,7 +620,8 @@ class SlashPopup(QFrame):
                 w.deleteLater()
         self._rows.clear()
         for i, (tag, desc, kind, payload) in enumerate(matched):
-            btn = QPushButton(f"  {tag:<9} {desc}")
+            label = f"  {tag:<9} {desc}".replace("&", "&&")
+            btn = QPushButton(label)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.setFont(theme.sans(8.8))
