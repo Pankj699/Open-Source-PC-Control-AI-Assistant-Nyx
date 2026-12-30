@@ -14,3 +14,11 @@ __pycache__/
 *.log
 .vscode/
 .idea/
+
+# Temporary screenshots, dumps & APKs
+*.apk
+device_screenshot.png
+screenshot.png
+screenshot_current.png
+screenshot_device.png
+window_dump.xml
